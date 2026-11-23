@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import json
+import threading
+from http.server import ThreadingHTTPServer
 
 import pytest
 
 from shared.bundle import Bundle, MAX_BUNDLE_BYTES, TooLarge, Verifier, encode, sign
 from shared.gateway import FakeTransport, GatewayClient
-from sprite.app import dispatch, main
+from sprite.app import dispatch, main, make_handler
 from sprite.confirm import Confirmer
 from sprite.hunt import Hunt
 from sprite.judge import FakeDetector
@@ -325,3 +328,225 @@ def test_main_requires_hmac_secret(monkeypatch):
     monkeypatch.delenv("HMAC_SECRET", raising=False)
     with pytest.raises(SystemExit):
         main()
+
+
+# ---------------------------------------------------------------------------
+# review fixes: held-state idempotency, alert persistence/retry
+# ---------------------------------------------------------------------------
+
+
+def test_repeat_older_encounter_while_held_uses_reaction_check():
+    transport = FakeTransport()
+    setup_alarm(transport)
+    hunt, store, _ = build_hunt(transport)
+
+    # An encounter that was already resolved to continue before the alarm.
+    store.record_encounter("old", 0, 900.0, False, 0.0)
+    store.set_verdict("old", "continue")
+
+    assert hunt.handle(make_bundle("held", 1, shiny=True)) == "hold"
+    assert store.get_state("state") == "alarm_held"
+
+    # Without a reaction, a repeat/older bundle holds; it never replays the
+    # stored "continue".
+    assert hunt.handle(make_bundle("old", 0, shiny=False)) == "hold"
+    assert hunt.status() == "hold"
+
+    add_uncle(transport, "Caught after old repeat")
+    add_slack_post(transport, "444.555")
+    add_reactions(transport, ["white_check_mark"])
+    assert hunt.handle(make_bundle("old", 0, shiny=False)) == "catch"
+    assert store.get_state("state") == "caught"
+
+    # Caught is sticky for old and new bundles alike.
+    assert hunt.handle(make_bundle("old", 0, shiny=False)) == "catch"
+    assert store.count() == 2  # old + the held alarm; no double count
+
+
+def test_alarm_state_is_persisted_before_slack_post():
+    store = HuntStore(":memory:")
+    observed = {}
+
+    class ObservingTransport(FakeTransport):
+        def request(self, method, url, headers, body):
+            if "chat.postMessage" in url:
+                observed["state"] = store.get_state("state")
+                observed["count"] = store.count()
+                seen = store.seen("held")
+                observed["verdict"] = None if seen is None else seen.get("verdict")
+            return super().request(method, url, headers, body)
+
+    transport = ObservingTransport()
+    add_confirm(transport, True, "sparkles")
+    add_uncle(transport, "Observed uncle line")
+    add_slack_post(transport, "123.456")
+    add_upload(transport)
+
+    gateway = GatewayClient("https://gw.test/v1/gateway", transport)
+    hunt = Hunt(
+        store,
+        FakeDetector(),
+        Confirmer(gateway, "or-conn", "vision-model"),
+        Uncle(gateway, "or-conn", "uncle-model"),
+        SlackClient(gateway, "slack-conn", "#family"),
+        clock=lambda: 1000.0,
+    )
+
+    assert hunt.handle(make_bundle("held", 1, shiny=True)) == "hold"
+    assert observed == {"state": "alarm_held", "count": 1, "verdict": "hold"}
+    assert store.get_state("alert_ts") == "123.456"
+
+
+def test_alert_post_failure_retries_once_per_call_and_never_continues():
+    transport = FakeTransport()
+    add_confirm(transport, True)
+    add_uncle(transport, "Retry uncle line")
+    transport.add("POST", "chat.postMessage", 500, b"slack down")
+    transport.add("POST", "chat.postMessage", 500, b"slack down")
+    add_slack_post(transport, "999.000")
+    add_upload(transport)
+
+    hunt, store, _ = build_hunt(transport)
+    bundle = make_bundle("held", 1, shiny=True)
+
+    assert hunt.handle(bundle) == "hold"
+    assert store.get_state("state") == "alarm_held"
+    assert store.get_state("alert_ts") in ("", None)
+    assert store.seen("held")["verdict"] == "hold"
+
+    # A repeat retries the post once, still fails, still holds.
+    assert hunt.handle(bundle) == "hold"
+    assert store.get_state("alert_ts") in ("", None)
+
+    # The next call succeeds but still returns hold; no human has answered.
+    assert hunt.status() == "hold"
+    assert store.get_state("alert_ts") == "999.000"
+
+    posts = [c for c in transport.calls if "chat.postMessage" in c["url"]]
+    assert len(posts) == 3  # one attempt per handle/handle/status call
+    assert hunt.status() == "hold"
+
+
+def test_held_alarm_without_ts_retries_persisted_alert_after_restart():
+    transport = FakeTransport()
+    add_confirm(transport, True)
+    add_uncle(transport, "Persisted uncle line")
+    transport.add("POST", "chat.postMessage", 500, b"slack down")
+    add_upload(transport)
+
+    hunt, store, _ = build_hunt(transport)
+    assert hunt.handle(make_bundle("crash", 1, shiny=True)) == "hold"
+    assert store.get_state("state") == "alarm_held"
+    assert store.get_state("alert_ts") in ("", None)
+
+    # Simulate a restart: a fresh Slack client over the same store.
+    transport2 = FakeTransport()
+    add_slack_post(transport2, "777.888")
+    gateway2 = GatewayClient("https://gw.test/v1/gateway", transport2)
+    hunt2 = Hunt(
+        store,
+        hunt.detector,
+        hunt.confirmer,
+        hunt.uncle,
+        SlackClient(gateway2, "slack-conn", "#family"),
+        clock=lambda: 1000.0,
+    )
+
+    assert hunt2.status() == "hold"
+    assert store.get_state("alert_ts") == "777.888"
+    posts = [c for c in transport2.calls if "chat.postMessage" in c["url"]]
+    assert len(posts) == 1
+    assert "Persisted uncle line" in json.loads(posts[0]["body"])["text"]
+
+
+# ---------------------------------------------------------------------------
+# review fixes: handler body framing and read timeout
+# ---------------------------------------------------------------------------
+
+
+def _start_server(hunt, verifier):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(hunt, verifier))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, thread
+
+
+def _stop_server(server, thread):
+    server.shutdown()
+    server.server_close()
+    thread.join(timeout=2)
+
+
+def _raw_request(server, method, path, headers=None):
+    conn = http.client.HTTPConnection(
+        "127.0.0.1", server.server_address[1], timeout=3
+    )
+    try:
+        conn.putrequest(method, path)
+        for name, value in (headers or {}).items():
+            conn.putheader(name, value)
+        conn.endheaders()
+        response = conn.getresponse()
+        body = response.read()
+        return response.status, body
+    finally:
+        conn.close()
+
+
+def test_handler_sets_a_socket_read_timeout():
+    hunt, _, verifier = build_dispatch_hunt()
+    handler = make_handler(hunt, verifier)
+    assert handler.timeout == 15.0
+
+
+def test_handler_rejects_oversized_length_before_reading_the_body():
+    hunt, _, verifier = build_dispatch_hunt()
+    server, thread = _start_server(hunt, verifier)
+    try:
+        # Deliberately send no body.  A handler that reads first would block
+        # until its read timeout; this must answer immediately with 413.
+        status, _ = _raw_request(
+            server,
+            "POST",
+            "/encounter",
+            {"Content-Length": str(MAX_BUNDLE_BYTES + 1)},
+        )
+        assert status == 413
+    finally:
+        _stop_server(server, thread)
+
+
+def test_handler_rejects_missing_negative_and_invalid_content_length():
+    hunt, _, verifier = build_dispatch_hunt()
+    server, thread = _start_server(hunt, verifier)
+    try:
+        assert _raw_request(server, "POST", "/status")[0] == 400
+        assert (
+            _raw_request(server, "POST", "/status", {"Content-Length": "-1"})[0]
+            == 400
+        )
+        assert (
+            _raw_request(server, "POST", "/status", {"Content-Length": "abc"})[0]
+            == 400
+        )
+    finally:
+        _stop_server(server, thread)
+
+
+def test_handler_healthz_without_content_length_still_works():
+    hunt, _, verifier = build_dispatch_hunt()
+    server, thread = _start_server(hunt, verifier)
+    try:
+        conn = http.client.HTTPConnection(
+            "127.0.0.1", server.server_address[1], timeout=3
+        )
+        try:
+            conn.request("GET", "/healthz")
+            response = conn.getresponse()
+            body = response.read()
+            assert response.status == 200
+            assert json.loads(body) == {"ok": True}
+        finally:
+            conn.close()
+    finally:
+        _stop_server(server, thread)

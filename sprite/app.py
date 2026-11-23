@@ -14,7 +14,14 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Mapping
 
-from shared.bundle import AuthError, BundleError, TooLarge, Verifier, decode
+from shared.bundle import (
+    MAX_BUNDLE_BYTES,
+    AuthError,
+    BundleError,
+    TooLarge,
+    Verifier,
+    decode,
+)
 from shared.gateway import DEFAULT_BASE_URL, GatewayClient, UrllibTransport
 from sprite.confirm import Confirmer
 from sprite.hunt import Hunt
@@ -29,7 +36,20 @@ _DEFAULT_PORT = 8080
 _DEFAULT_DB_PATH = "hunt.sqlite"
 _DEFAULT_MODEL = "openai/gpt-4o-mini"
 
+# Read timeout for a client connection, so a stalled upload cannot pin a
+# handler thread forever.
+_READ_TIMEOUT = 15.0
+
 _POST_ROUTES = {"/encounter", "/status", "/answer", "/digest"}
+
+
+class _RequestError(Exception):
+    """A request rejected before dispatch (bad or oversized body framing)."""
+
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = int(status)
+        self.message = message
 
 
 def _normalise_path(path: str) -> str:
@@ -122,19 +142,57 @@ def make_handler(hunt, verifier):
     class HuntHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version = "shiny-uncle/1.0"
+        # StreamRequestHandler.setup() applies this to the socket.
+        timeout = _READ_TIMEOUT
 
-        def _read_body(self) -> bytes:
-            raw_length = self.headers.get("Content-Length", "")
+        def _content_length(self, method: str = "POST") -> int:
+            raw = self.headers.get("Content-Length") if self.headers else None
+            if raw is None:
+                if method in ("GET", "HEAD"):
+                    return 0
+                raise _RequestError(400, "missing content-length")
             try:
-                length = int(raw_length)
+                length = int(str(raw).strip())
             except (TypeError, ValueError):
-                length = 0
-            if length <= 0:
+                raise _RequestError(400, "invalid content-length") from None
+            if length < 0:
+                raise _RequestError(400, "invalid content-length")
+            if length > MAX_BUNDLE_BYTES:
+                # Reject before reading a single byte of an oversized body.
+                raise _RequestError(413, "too large")
+            return length
+
+        def _read_body(self, method: str = "POST") -> bytes:
+            length = self._content_length(method)
+            if length == 0:
                 return b""
-            return self.rfile.read(length)
+            try:
+                return self.rfile.read(length)
+            except OSError:
+                # Socket timeout / client disconnect: let auth report the
+                # incomplete body rather than killing the handler thread.
+                return b""
+
+        def _send(self, status: int, obj: dict) -> None:
+            payload = json.dumps(obj, separators=(",", ":")).encode("utf-8")
+            self.close_connection = True
+            try:
+                self.send_response(int(status))
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(payload)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
 
         def _respond(self, method: str) -> None:
-            body = self._read_body()
+            try:
+                body = self._read_body(method)
+            except _RequestError as exc:
+                self._send(exc.status, {"error": exc.message})
+                return
+
             headers = dict(self.headers.items()) if self.headers else {}
             try:
                 with lock:
@@ -144,17 +202,7 @@ def make_handler(hunt, verifier):
             except Exception:
                 status, obj = _error(500, "internal error")
 
-            payload = json.dumps(obj, separators=(",", ":")).encode("utf-8")
-            self.close_connection = True
-            self.send_response(int(status))
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(payload)))
-            self.send_header("Connection", "close")
-            self.end_headers()
-            try:
-                self.wfile.write(payload)
-            except (BrokenPipeError, ConnectionResetError):
-                pass
+            self._send(status, obj)
 
         def do_GET(self) -> None:  # noqa: N802 - stdlib naming
             self._respond("GET")

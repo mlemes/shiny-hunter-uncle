@@ -40,6 +40,31 @@ class Recorder:
         )
 
 
+class FailingController(Controller):
+    """Counts reset attempts but raises, like a flaky hardware link."""
+
+    def __init__(self):
+        super().__init__()
+        self.attempts = 0
+
+    def soft_reset(self):
+        self.attempts += 1
+        self.resets += 1
+        raise RuntimeError("reset line dropped")
+
+
+class RecordingControllerWithFirstFailure(Controller):
+    def __init__(self):
+        super().__init__()
+        self.failures = 1
+
+    def soft_reset(self):
+        self.resets += 1
+        if self.failures:
+            self.failures -= 1
+            raise RuntimeError("first reset failed")
+
+
 class ScriptedUploader:
     """Route responses by path; each response is a tuple or an exception."""
 
@@ -116,25 +141,183 @@ def test_run_once_soft_resets_records_and_uploads_signed_bundle():
     }
 
 
-def test_run_once_increments_sequence_and_defaults_failures_to_hold():
+def test_run_once_timeout_then_resumes_same_bundle_before_any_reset():
     uploader = ScriptedUploader(
         encounter=[
+            TimeoutError("timed out"),
+            (200, {"verdict": "continue"}),
             (200, {"verdict": "catch"}),
-            RuntimeError("network down"),
-            (500, {"verdict": "continue"}),
-            (200, {}),
-            (200, {"verdict": "mystery"}),
         ]
     )
     relay, controller, recorder, _ = make_relay(uploader)
 
+    assert relay.run_once() == "hold"
+    assert controller.resets == 1
+    assert recorder.seqs == [0]
+    first_bodies = {call["body"] for call in encounter_calls(uploader)}
+
+    # A later call resumes the pending encounter; it must not reset first.
+    assert relay.run_once() == "continue"
+    assert controller.resets == 1
+    assert recorder.seqs == [0]
+    assert {call["body"] for call in encounter_calls(uploader)} == first_bodies
+
+    # Only after the explicit continue may a new reset happen.
     assert relay.run_once() == "catch"
+    assert controller.resets == 2
+    assert recorder.seqs == [0, 1]
+
+
+def test_run_once_after_catch_is_sticky_and_never_resets():
+    uploader = ScriptedUploader(encounter=[(200, {"verdict": "catch"})])
+    relay, controller, recorder, _ = make_relay(uploader)
+
+    assert relay.run_once() == "catch"
+    assert relay.run_once() == "catch"
+    assert relay.run_once() == "catch"
+    assert controller.resets == 1
+    assert recorder.seqs == [0]
+    assert len(encounter_calls(uploader)) == 1
+
+
+def test_run_once_explicit_hold_polls_status_without_resetting():
+    uploader = ScriptedUploader(
+        encounter=[(200, {"verdict": "hold"})],
+        status=[
+            (200, {"verdict": "hold"}),
+            (200, {"verdict": "catch"}),
+        ],
+    )
+    relay, controller, recorder, _ = make_relay(uploader)
+
     assert relay.run_once() == "hold"
     assert relay.run_once() == "hold"
+    assert relay.run_once() == "catch"
+    assert relay.run_once() == "catch"
+
+    assert controller.resets == 1
+    assert recorder.seqs == [0]
+    assert len(encounter_calls(uploader)) == 1
+    assert len(status_calls(uploader)) == 2
+    assert all(call["resets"] == 1 for call in status_calls(uploader))
+
+
+def test_soft_reset_failure_is_treated_as_done_for_the_same_sequence():
+    uploader = ScriptedUploader(
+        encounter=[
+            ConnectionError("offline"),
+            (200, {"verdict": "continue"}),
+        ]
+    )
+    controller = FailingController()
+    relay, _, recorder, _ = make_relay(uploader, controller=controller)
+
     assert relay.run_once() == "hold"
+    assert controller.attempts == 1
+    assert recorder.seqs == [0]
+
+    # Same sequence, still pending: record/upload continues without another
+    # reset attempt even though the first one raised.
+    assert relay.run_once() == "continue"
+    assert controller.attempts == 1
+    assert recorder.seqs == [0]
+
+
+def test_soft_reset_failure_proceeds_to_record_and_upload_in_run():
+    uploader = ScriptedUploader(encounter=[(200, {"verdict": "continue"})])
+    controller = FailingController()
+    relay, _, recorder, _ = make_relay(uploader, controller=controller)
+
+    assert relay.run(max_iterations=1) == "continue"
+    assert controller.attempts == 1
+    assert recorder.seqs == [0]
+    assert len(encounter_calls(uploader)) == 1
+
+
+def test_run_resumes_pending_timeout_from_previous_call_without_reset():
+    uploader = ScriptedUploader(
+        encounter=[
+            TimeoutError("timed out"),
+            (200, {"verdict": "continue"}),
+            (200, {"verdict": "catch"}),
+        ]
+    )
+    relay, controller, recorder, _ = make_relay(uploader)
+
     assert relay.run_once() == "hold"
-    assert controller.resets == 5
-    assert recorder.seqs == [0, 1, 2, 3, 4]
+    assert controller.resets == 1
+    body = encounter_calls(uploader)[0]["body"]
+
+    # The bounded run first clears the pending encounter, using its one slot.
+    assert relay.run(max_iterations=1) == "continue"
+    assert controller.resets == 1
+    assert recorder.seqs == [0]
+    assert {call["body"] for call in encounter_calls(uploader)} == {body}
+
+    assert relay.run(max_iterations=1) == "catch"
+    assert controller.resets == 2
+    assert recorder.seqs == [0, 1]
+
+
+def test_run_after_catch_returns_catch_without_resetting():
+    uploader = ScriptedUploader(encounter=[(200, {"verdict": "catch"})])
+    relay, controller, recorder, _ = make_relay(uploader)
+
+    assert relay.run_once() == "catch"
+    assert relay.run(max_iterations=3) == "catch"
+    assert controller.resets == 1
+    assert recorder.seqs == [0]
+    assert len(encounter_calls(uploader)) == 1
+
+
+def test_run_resumes_pending_hold_from_previous_call_via_status():
+    uploader = ScriptedUploader(
+        encounter=[(200, {"verdict": "hold"})],
+        status=[(200, {"verdict": "catch"})],
+    )
+    relay, controller, recorder, _ = make_relay(uploader)
+
+    assert relay.run_once() == "hold"
+    assert relay.run(max_iterations=1) == "catch"
+    assert controller.resets == 1
+    assert recorder.seqs == [0]
+    assert len(encounter_calls(uploader)) == 1
+    assert len(status_calls(uploader)) == 1
+
+
+def test_second_reset_failure_after_successful_sequence_still_resets_once():
+    uploader = ScriptedUploader(
+        encounter=[
+            (200, {"verdict": "continue"}),
+            (200, {"verdict": "catch"}),
+        ]
+    )
+    controller = RecordingControllerWithFirstFailure()
+    relay, _, recorder, _ = make_relay(uploader, controller=controller)
+
+    assert relay.run(max_iterations=2) == "catch"
+    assert controller.resets == 2
+    assert recorder.seqs == [0, 1]
+
+
+def test_run_once_increments_sequence_for_cleared_encounters():
+    uploader = ScriptedUploader(
+        encounter=[
+            (200, {"verdict": "continue"}),
+            (200, {"verdict": "continue"}),
+            (200, {"verdict": "hold"}),
+        ],
+        status=[(200, {"verdict": "continue"})],
+    )
+    relay, controller, recorder, _ = make_relay(uploader)
+
+    assert relay.run_once() == "continue"
+    assert relay.run_once() == "continue"
+    assert relay.run_once() == "hold"
+    # The hold is resumed through /status, not by resetting a new sequence.
+    assert relay.run_once() == "continue"
+    assert controller.resets == 3
+    assert recorder.seqs == [0, 1, 2]
 
 
 # --------------------------------------------------------------------------

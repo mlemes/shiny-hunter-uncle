@@ -44,6 +44,17 @@ class HuntStore:
                 """
             )
 
+        # Capture the hunt start time once, when the store is first created.
+        # Reopening a file-backed store keeps the persisted float unchanged;
+        # the value never derives from (replayed) encounter timestamps.
+        with self._lock:
+            existing = self.get_state(_STARTED_AT_KEY)
+            if not (
+                isinstance(existing, (int, float))
+                and not isinstance(existing, bool)
+            ):
+                self.set_state(_STARTED_AT_KEY, float(time.time()))
+
     def record_encounter(
         self,
         encounter_id: str,
@@ -105,12 +116,12 @@ class HuntStore:
         return int(row["n"])
 
     def started_at(self) -> float:
-        """Return the hunt start time, persisted once for the store's lifetime.
+        """Return the hunt start time captured by :meth:`__init__`.
 
-        The value is captured with :func:`time.time` the first time it is
-        needed and stored in the ``state`` kv table, so reopening a file-backed
-        store returns the exact same float.  Encounter timestamps are replay
-        data and deliberately never influence it.
+        The value is written to the ``state`` kv table when the store is first
+        created, so reopening a file-backed store returns the exact same float.
+        The fallback only protects against external mutation of the kv table;
+        encounter timestamps are replay data and never influence it.
         """
         with self._lock:
             value = self.get_state(_STARTED_AT_KEY)

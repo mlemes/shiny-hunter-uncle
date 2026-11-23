@@ -5,6 +5,11 @@ previous encounter has been answered with ``"continue"``.  Anything unexpected
 (network error, timeout, non-200 response, malformed reply, unknown verdict)
 puts the relay into ``"hold"`` and it keeps asking about the *same* encounter
 until the Sprite gives a definitive answer.
+
+The pending encounter is instance state: a timeout or ``"hold"`` in one
+``run_once``/``run`` call is resumed by the next call instead of being silently
+forgotten (which would allow an unsafe reset).  ``"catch"`` is sticky for the
+lifetime of the relay as well.
 """
 
 from __future__ import annotations
@@ -99,7 +104,21 @@ class HttpUploader:
 
 
 class Relay:
-    """Reset/record/upload loop protected by the previous verdict."""
+    """Reset/record/upload loop protected by the previous verdict.
+
+    Safety-critical state lives on the instance, not in a single call's local
+    variables:
+
+    * ``_pending_body`` is the serialized bundle that has not yet been cleared
+      by a ``"continue"`` verdict.  While it exists no reset may happen.
+    * ``_pending_hold`` says the pending encounter was explicitly held, so the
+      next step is to poll ``/status`` rather than re-post the bundle.
+    * ``_reset_done`` remembers that a reset was already performed (or failed
+      and was treated as done) for the current sequence, so it is never
+      repeated for the same sequence.
+    * ``_caught`` is sticky: once catch is seen, every later call returns
+      ``"catch"`` without touching the controller.
+    """
 
     def __init__(
         self,
@@ -119,7 +138,13 @@ class Relay:
         self.poll_interval = poll_interval
         self.sleep = sleep
         self.max_hold_s = max_hold_s
+
         self._seq = 0
+        self._pending_body: bytes | None = None
+        self._pending_hold = False
+        self._reset_done = False
+        self._caught = False
+        self._last_verdict = "continue"
 
     # ------------------------------------------------------------------
     # Protocol helpers
@@ -149,14 +174,82 @@ class Relay:
             return None
         return verdict
 
-    def _prepare_encounter(self) -> bytes:
-        """Soft-reset and produce the serialized bundle for one encounter."""
-        self.controller.soft_reset()
+    def _soft_reset_for_current_sequence(self) -> None:
+        """Reset once per sequence; a failure is treated as a completed reset.
+
+        If the controller raises we deliberately do *not* retry the reset for
+        the same sequence: proceeding to record and upload is safer than
+        risking a second, unexpected reset of the hardware.
+        """
+        if self._reset_done:
+            return
+        try:
+            self.controller.soft_reset()
+        except Exception:
+            # Treat the failed reset as done for this sequence.
+            pass
+        self._reset_done = True
+
+    def _record_pending(self) -> None:
+        """Record the current sequence and remember the encoded bundle."""
         seq = self._seq
         bundle = self.recorder.record(seq)
-        body = encode(bundle)
+        self._pending_body = encode(bundle)
+        self._pending_hold = False
         self._seq += 1
-        return body
+        # The reset (or its failure) belongs to the now-recorded sequence; the
+        # next sequence needs a fresh one only after this one is cleared.
+        self._reset_done = False
+
+    def _apply_verdict(self, verdict: str) -> str:
+        """Update the persisted encounter state for a trusted verdict."""
+        if verdict == "continue":
+            self._last_verdict = "continue"
+            self._pending_body = None
+            self._pending_hold = False
+            self._reset_done = False
+            return "continue"
+        if verdict == "catch":
+            self._last_verdict = "catch"
+            self._caught = True
+            self._pending_body = None
+            self._pending_hold = False
+            return "catch"
+        # Explicit, well-formed hold: keep the same bundle and poll /status.
+        self._last_verdict = "hold"
+        self._pending_hold = True
+        return "hold"
+
+    def _resolve_pending_once(self) -> str:
+        """Make one attempt to clear the pending encounter.
+
+        Holds poll ``/status``; all other unresolved states re-send the exact
+        same bundle to ``/encounter``.  Any failure stays a hold and never
+        resets.
+        """
+        body = self._pending_body
+        if body is None:  # pragma: no cover - caller checks first
+            return "hold"
+
+        try:
+            if self._pending_hold:
+                status, reply = self._post("/status", b"")
+            else:
+                status, reply = self._post("/encounter", body)
+        except Exception:
+            self._last_verdict = "hold"
+            self._pending_hold = False
+            return "hold"
+
+        verdict = self._reply_verdict(status, reply)
+        if verdict is None:
+            # Timeout/non-200/unparseable/unknown: keep the same bundle and
+            # retry /encounter next time.  Never reset.
+            self._last_verdict = "hold"
+            self._pending_hold = False
+            return "hold"
+
+        return self._apply_verdict(verdict)
 
     # ------------------------------------------------------------------
     # Public API
@@ -164,30 +257,50 @@ class Relay:
     def run_once(self) -> str:
         """Run exactly one reset/record/upload attempt and return its verdict.
 
-        Any failure is reported as ``"hold"`` rather than a reset or an
-        exception.  A caller that wants retries should use :meth:`run`.
+        A pending encounter left by a previous call is resumed first (re-sent
+        or polled) without a reset.  After a ``"catch"`` every call returns
+        ``"catch"`` and the controller is never touched again.  Any failure is
+        reported as ``"hold"`` rather than a reset or an exception.
         """
+        if self._caught:
+            return "catch"
+
+        if self._pending_body is not None:
+            return self._resolve_pending_once()
+
+        self._soft_reset_for_current_sequence()
         try:
-            body = self._prepare_encounter()
+            self._record_pending()
         except Exception:
+            self._last_verdict = "hold"
             return "hold"
 
-        try:
-            status, reply = self._post("/encounter", body)
-        except Exception:
-            return "hold"
-
-        return self._reply_verdict(status, reply) or "hold"
+        return self._resolve_pending_once()
 
     def run(self, max_iterations: int | None = None) -> str:
         """Run encounters until ``"catch"`` or the iteration budget is spent.
 
-        ``max_iterations`` limits the number of encounters that may be started.
+        ``max_iterations`` limits the number of encounters that may be handled.
         An encounter that is held, or whose upload fails, is retried without
         consuming another encounter slot.  When no budget is supplied the relay
         retries indefinitely, as required by the safety contract.
+
+        All unlock/reset decisions use instance state, so a bounded call that
+        ends while an encounter is pending cannot cause the next call to reset
+        without clearance.
         """
-        encounters = 0
+        if self._caught:
+            return "catch"
+
+        remaining = None if max_iterations is None else max(0, int(max_iterations))
+        # A pending or partially-recorded encounter from an earlier call is
+        # resumed first and consumes one slot of this call's budget.
+        slot_used = self._pending_body is not None or self._reset_done
+        if slot_used and remaining is not None:
+            if remaining <= 0:
+                return self._last_verdict
+            remaining -= 1
+
         work = 0
         max_work = (
             None
@@ -195,10 +308,6 @@ class Relay:
             else max(_MAX_WORK_PER_ENCOUNTER, int(max_iterations) * _MAX_WORK_PER_ENCOUNTER)
         )
 
-        last_verdict = "continue"
-        pending_body: bytes | None = None
-        pending_hold = False
-        reset_done = False
         in_hold = False
         hold_started = 0.0
         held_slept = 0.0
@@ -223,119 +332,108 @@ class Relay:
                 held_slept += max(delay, 0.0)
             self.sleep(delay)
 
+        def hold_timed_out() -> bool:
+            if not (in_hold and self.max_hold_s is not None):
+                return False
+            elapsed = max(time.monotonic() - hold_started, held_slept)
+            return elapsed >= float(self.max_hold_s)
+
         while True:
-            # A new encounter is only allowed after the previous one resolved.
-            if pending_body is None and not reset_done:
-                if max_iterations is not None and encounters >= int(max_iterations):
-                    return last_verdict
+            if self._caught:
+                return "catch"
+
+            if hold_timed_out():
+                return "hold"
 
             if max_work is not None and work >= max_work:
-                return "hold" if (pending_body is not None or reset_done or in_hold) else last_verdict
+                blocking = (
+                    self._pending_body is not None or self._reset_done or in_hold
+                )
+                return "hold" if blocking else self._last_verdict
             work += 1
 
-            if in_hold and self.max_hold_s is not None:
-                elapsed = max(time.monotonic() - hold_started, held_slept)
-                if elapsed >= float(self.max_hold_s):
-                    return "hold"
-
-            # 1. Start a new encounter if the previous one was cleared.
-            if pending_body is None and not reset_done:
-                try:
-                    self.controller.soft_reset()
-                except Exception:
-                    last_verdict = "hold"
-                    start_hold()
+            # 1. Resume the pending encounter before anything else.  No reset
+            #    happens while it exists.
+            if self._pending_body is not None:
+                if self._pending_hold:
                     do_sleep()
-                    continue
-                reset_done = True
-                encounters += 1
+                    if hold_timed_out():
+                        return "hold"
+                    try:
+                        status, reply = self._post("/status", b"")
+                    except Exception:
+                        # An untrustworthy status poll falls back to re-sending
+                        # the same bundle, never to a reset.
+                        self._last_verdict = "hold"
+                        start_hold()
+                        do_sleep()
+                        self._pending_hold = False
+                        continue
 
-            # 2. Record the encounter (retried without another soft reset).
-            if pending_body is None:
-                try:
-                    seq = self._seq
-                    bundle = self.recorder.record(seq)
-                    pending_body = encode(bundle)
-                    self._seq += 1
-                    reset_done = False
-                    pending_hold = False
-                except Exception:
-                    last_verdict = "hold"
-                    start_hold()
-                    do_sleep()
+                    verdict = self._reply_verdict(status, reply)
+                    if verdict is None:
+                        self._last_verdict = "hold"
+                        start_hold()
+                        do_sleep()
+                        self._pending_hold = False
+                        continue
+
+                    result = self._apply_verdict(verdict)
+                    if result == "continue":
+                        clear_hold()
+                        slot_used = False
+                        continue
+                    if result == "catch":
+                        return "catch"
+                    # Still held; poll again.
                     continue
 
-            # 3. Submit the bundle, or poll an already-held encounter.
-            if not pending_hold:
+                # Unresolved timeout/bad reply: re-send the exact same bundle.
                 try:
-                    status, reply = self._post("/encounter", pending_body)
+                    status, reply = self._post("/encounter", self._pending_body)
                 except Exception:
-                    last_verdict = "hold"
+                    self._last_verdict = "hold"
                     start_hold()
                     do_sleep()
                     continue
 
                 verdict = self._reply_verdict(status, reply)
                 if verdict is None:
-                    # Timeout/non-200/unparseable/unknown: the same bundle is
-                    # re-sent (fresh signature, same body), never a reset.
-                    last_verdict = "hold"
+                    self._last_verdict = "hold"
                     start_hold()
                     do_sleep()
                     continue
 
-                if verdict == "continue":
-                    last_verdict = "continue"
-                    pending_body = None
-                    pending_hold = False
+                result = self._apply_verdict(verdict)
+                if result == "continue":
                     clear_hold()
+                    slot_used = False
                     continue
-                if verdict == "catch":
+                if result == "catch":
                     return "catch"
-
-                # Explicit, well-formed hold: switch to polling /status and
-                # never reset until it resolves.
-                last_verdict = "hold"
-                pending_hold = True
-                start_hold()
+                # Explicit hold: next iteration polls /status.
                 continue
 
-            # Poll status for the held encounter.  The full bundle is not
-            # needed; any signed body is accepted by the app.
-            do_sleep()
-            if in_hold and self.max_hold_s is not None:
-                elapsed = max(time.monotonic() - hold_started, held_slept)
-                if elapsed >= float(self.max_hold_s):
-                    return "hold"
+            # 2. No pending encounter: only now may a new one start, and only
+            #    when the iteration budget allows it.
+            if not slot_used:
+                if remaining is not None and remaining <= 0:
+                    return self._last_verdict
+                if remaining is not None:
+                    remaining -= 1
+                slot_used = True
 
+            # 3. Reset once for this sequence.  A reset failure counts as done
+            #    so the same sequence is never reset twice.
+            self._soft_reset_for_current_sequence()
+
+            # 4. Record the encounter (retried without another soft reset).
             try:
-                status, reply = self._post("/status", b"")
+                self._record_pending()
             except Exception:
-                # A failed status poll is not trustworthy: fall back to
-                # re-sending the same bundle to /encounter (never a reset).
-                last_verdict = "hold"
+                # ``_reset_done`` stays True, so the next attempt records this
+                # same sequence without resetting again.
+                self._last_verdict = "hold"
                 start_hold()
                 do_sleep()
-                pending_hold = False
                 continue
-
-            verdict = self._reply_verdict(status, reply)
-            if verdict is None:
-                # Non-200/unparseable/unknown status replies are just as
-                # untrustworthy: re-send the same bundle after the poll delay.
-                last_verdict = "hold"
-                do_sleep()
-                pending_hold = False
-                continue
-
-            if verdict == "continue":
-                last_verdict = "continue"
-                pending_body = None
-                pending_hold = False
-                clear_hold()
-                continue
-            if verdict == "catch":
-                return "catch"
-
-            # Still held; keep polling.
-            last_verdict = "hold"

@@ -110,6 +110,26 @@ class Hunt:
         except Exception:
             return "Shiny odds are cruel, kid."
 
+    def _held_encounter_id(self) -> str:
+        """Return the encounter whose alarm is currently held, if known."""
+        for key in (_ALERT_ENCOUNTER_KEY, _HELD_ENCOUNTER_KEY):
+            value = self.store.get_state(key, "")
+            if value:
+                return str(value)
+        return ""
+
+    def _is_held_bundle(self, bundle: Bundle | None) -> bool:
+        """True only when ``bundle`` is the encounter the alarm belongs to.
+
+        A different bundle arriving while held may be used to retry the alert
+        text, but never to upload its own frame: the held encounter's evidence
+        is the only evidence a human is being asked to confirm.
+        """
+        if bundle is None:
+            return False
+        held = self._held_encounter_id()
+        return bool(held) and str(bundle.encounter_id) == held
+
     def _alert_line(self, bundle: Bundle | None = None) -> str:
         stored = self.store.get_state(_ALERT_LINE_KEY, "")
         if stored:
@@ -122,14 +142,18 @@ class Hunt:
         stored = self.store.get_state(_ALERT_TEXT_KEY, "")
         if stored:
             return str(stored)
-        encounter_id = (
-            bundle.encounter_id if bundle is not None else self._alert_encounter_id()
-        )
-        seq = (
-            bundle.seq
-            if bundle is not None
-            else self.store.get_state(_ALERT_SEQ_KEY, "")
-        )
+        held = self._held_encounter_id()
+        if held:
+            encounter_id = held
+            seq = self.store.get_state(_ALERT_SEQ_KEY, "")
+            if seq in ("", None) and self._is_held_bundle(bundle):
+                seq = bundle.seq
+        elif bundle is not None:
+            encounter_id = bundle.encounter_id
+            seq = bundle.seq
+        else:
+            encounter_id = ""
+            seq = ""
         line = self._alert_line(bundle)
         text = (
             f"Shiny alarm! Encounter {encounter_id} (seq {seq}). "
@@ -139,9 +163,11 @@ class Hunt:
         return text
 
     def _upload_first_frame(self, bundle: Bundle | None) -> None:
-        if bundle is None or not bundle.frames:
-            return
         if bool(self.store.get_state(_ALERT_UPLOADED_KEY, False)):
+            return
+        if not self._is_held_bundle(bundle) or not bundle.frames:
+            # The held frame is unavailable (or absent).  Retry the text
+            # only; never attach another encounter's frame to this alarm.
             return
         line = self._alert_line(bundle)
         try:
@@ -151,8 +177,9 @@ class Hunt:
                 f"{line} First frame from the alarm; confirm in Slack.",
             )
         except Exception:
-            # A missing attachment must not lose the alert itself.
-            pass
+            # A missing attachment must not lose the alert itself.  Leave the
+            # flag unset so a later repeat of the held bundle can retry it.
+            return
         self.store.set_state(_ALERT_UPLOADED_KEY, True)
 
     def _attempt_alert(self, bundle: Bundle | None = None) -> str:
@@ -181,8 +208,14 @@ class Hunt:
         self._upload_first_frame(bundle)
         return ts
 
-    def _arm_alert(self, bundle: Bundle) -> None:
-        """Persist the held alarm and encounter before any Slack call."""
+    def _arm_alert(self, bundle: Bundle, *, score: float = 0.0) -> None:
+        """Record and arm the alarm before any Slack call.
+
+        The encounter row and the ``alarm_held`` state are written together in
+        this single step.  Arming happens before the insert so a crash between
+        the two can only leave the hunt safely held, never an encounter with a
+        lone ``hold`` verdict and a hunting state.
+        """
         self._clear_alert()
         self.store.set_state(_HELD_ENCOUNTER_KEY, bundle.encounter_id)
         self.store.set_state(_ALERT_ENCOUNTER_KEY, bundle.encounter_id)
@@ -190,6 +223,13 @@ class Hunt:
         # Persist the unresolved alarm before any external alert work, even
         # the uncle's gateway call that builds the alert text.
         self.store.set_state(_STATE_KEY, _ALARM_HELD)
+        self.store.record_encounter(
+            bundle.encounter_id,
+            bundle.seq,
+            bundle.captured_at,
+            True,
+            score,
+        )
         self.store.set_verdict(bundle.encounter_id, "hold")
         self._alert_text(bundle)
         self._attempt_alert(bundle)
@@ -271,6 +311,11 @@ class Hunt:
 
         if seen is not None:
             stored = seen.get("verdict")
+            if stored == "hold":
+                # A hold is only authoritative while the alarm is actually
+                # held.  An orphaned hold (crash between record and arm) is
+                # re-evaluated from the live state, never replayed blindly.
+                return self.status()
             if stored in VERDICTS:
                 if stored == "catch":
                     self._set_state(_CAUGHT)
@@ -288,26 +333,30 @@ class Hunt:
         alarm = bool(getattr(verdict, "alarm", False))
         score = float(getattr(verdict, "score", 0.0) or 0.0)
 
-        self.store.record_encounter(
-            encounter_id,
-            bundle.seq,
-            bundle.captured_at,
-            alarm,
-            score,
-        )
-
         if not alarm:
-            self.store.set_verdict(encounter_id, "continue")
+            self._record_continue(bundle, alarm=False, score=score)
             return "continue"
 
         confirmation = self.confirmer.confirm(list(bundle.frames))
         if not bool(getattr(confirmation, "shiny", False)):
             # False alarm: logged as an alarm encounter, but the hunt goes on.
-            self.store.set_verdict(encounter_id, "continue")
+            self._record_continue(bundle, alarm=True, score=score)
             return "continue"
 
-        self._arm_alert(bundle)
+        # Confirmed shiny: record and arm in one step before any Slack call.
+        self._arm_alert(bundle, score=score)
         return "hold"
+
+    def _record_continue(self, bundle: Bundle, *, alarm: bool, score: float) -> None:
+        """Record a non-holding encounter and mark it resolved."""
+        self.store.record_encounter(
+            bundle.encounter_id,
+            bundle.seq,
+            bundle.captured_at,
+            alarm,
+            score,
+        )
+        self.store.set_verdict(bundle.encounter_id, "continue")
 
     def status(self) -> str:
         """Return the current verdict without submitting a bundle."""

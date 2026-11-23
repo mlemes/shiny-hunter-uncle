@@ -460,6 +460,107 @@ def test_held_alarm_without_ts_retries_persisted_alert_after_restart():
 
 
 # ---------------------------------------------------------------------------
+# review fixes: atomic arming, orphan holds, held-frame attribution
+# ---------------------------------------------------------------------------
+
+
+def _hunt_for_store(store, transport, *, uncle=None):
+    gateway = GatewayClient("https://gw.test/v1/gateway", transport)
+    return Hunt(
+        store,
+        FakeDetector(),
+        Confirmer(gateway, "or-conn", "vision-model"),
+        uncle if uncle is not None else Uncle(gateway, "or-conn", "uncle-model"),
+        SlackClient(gateway, "slack-conn", "#family"),
+        clock=lambda: 1000.0,
+    )
+
+
+def test_confirmed_shiny_arms_state_before_recording_the_encounter():
+    observed = {}
+
+    class CheckingStore(HuntStore):
+        def record_encounter(self, encounter_id, seq, ts, alarm, score):
+            observed["state"] = self.get_state("state")
+            observed["held"] = self.get_state("held_encounter_id")
+            super().record_encounter(encounter_id, seq, ts, alarm, score)
+
+    store = CheckingStore(":memory:")
+    transport = FakeTransport()
+    setup_alarm(transport)
+    hunt = _hunt_for_store(store, transport)
+
+    assert hunt.handle(make_bundle("held", 1, shiny=True)) == "hold"
+    assert observed == {"state": "alarm_held", "held": "held"}
+    assert store.get_state("state") == "alarm_held"
+    assert store.seen("held")["verdict"] == "hold"
+
+
+def test_confirmer_crash_leaves_no_orphan_hold_record():
+    class BrokenConfirmer:
+        def confirm(self, frames):
+            raise RuntimeError("confirmer crashed")
+
+    transport = FakeTransport()
+    hunt, store, _ = build_hunt(transport, uncle=Uncle(None))
+    hunt.confirmer = BrokenConfirmer()
+
+    with pytest.raises(RuntimeError):
+        hunt.handle(make_bundle("held", 1, shiny=True))
+
+    # The encounter is recorded only after confirmation, so a crash during
+    # confirmation never leaves a bare row/verdict behind.
+    assert store.count() == 0
+    assert store.get_state("state") == "hunting"
+
+
+def test_orphan_hold_verdict_is_re_evaluated_through_status():
+    transport = FakeTransport()
+    store = HuntStore(":memory:")
+    store.record_encounter("orphan", 1, 1000.0, True, 1.0)
+    store.set_verdict("orphan", "hold")
+    hunt = _hunt_for_store(store, transport, uncle=Uncle(None))
+
+    # No alarm is actually held, so the stale hold must not pin the hunt.
+    assert store.get_state("state") in (None, "hunting")
+    assert hunt.handle(make_bundle("orphan", 1, shiny=True)) == "continue"
+    assert store.count() == 1
+
+
+def test_held_retry_with_other_bundle_posts_text_and_declines_its_frame():
+    store = HuntStore(":memory:")
+    store.set_state("state", "alarm_held")
+    store.set_state("held_encounter_id", "held")
+    store.set_state("alert_encounter_id", "held")
+    store.set_state("alert_seq", 7)
+    store.set_state("alert_ts", "")
+
+    transport = FakeTransport()
+    add_slack_post(transport, "555.666")
+    add_upload(transport)
+    hunt = _hunt_for_store(store, transport, uncle=Uncle(None))
+
+    other = make_bundle("other", 8, shiny=False)
+    assert hunt.handle(other) == "hold"
+    assert store.get_state("alert_ts") == "555.666"
+    posts = [c for c in transport.calls if "chat.postMessage" in c["url"]]
+    assert len(posts) == 1
+    posted = json.loads(posts[0]["body"])["text"]
+    assert "Encounter held" in posted and "seq 7" in posted
+    assert "other" not in posted
+    assert not [c for c in transport.calls if "files.upload" in c["url"]]
+
+    # Only a repeat of the actual held encounter may supply its frame.
+    held = make_bundle("held", 7, shiny=True)
+    assert hunt.handle(held) == "hold"
+    uploads = [c for c in transport.calls if "files.uploadV2" in c["url"]]
+    assert len(uploads) == 1
+    payload = json.loads(uploads[0]["body"])
+    assert base64.b64decode(payload["content"]) == JPEG
+    assert not [c for c in transport.calls if "chat.postMessage" in c["url"]][1:]
+
+
+# ---------------------------------------------------------------------------
 # review fixes: handler body framing and read timeout
 # ---------------------------------------------------------------------------
 

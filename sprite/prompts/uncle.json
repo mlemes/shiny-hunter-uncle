@@ -1,0 +1,27 @@
+{
+  "hopeful": [
+    "Only {resets} resets in {hours:.1f} hours. Keep going, the shiny can feel your optimism.",
+    "{resets} resets and {hours:.1f} hours in. This is practically a warm-up.",
+    "A mere {resets} resets over {hours:.1f} hours. The odds are still being polite."
+  ],
+  "grumpy": [
+    "{resets} resets over {hours:.1f} hours. My thumb remembers a simpler time.",
+    "We are at {resets} resets and {hours:.1f} hours. Even the couch is getting impatient.",
+    "{hours:.1f} hours, {resets} resets. I have seen glaciers move with more urgency."
+  ],
+  "furious": [
+    "{resets} resets across {hours:.1f} hours. The odds owe us an apology.",
+    "{hours:.1f} hours and {resets} resets. I have started negotiating with the RNG.",
+    "{resets} resets in {hours:.1f} hours. The shiny is testing my patience personally."
+  ],
+  "resigned": [
+    "{resets} resets and {hours:.1f} hours. Fine. This is our life now.",
+    "{hours:.1f} hours, {resets} resets. The shiny is out there, probably laughing.",
+    "After {resets} resets over {hours:.1f} hours, I have made peace with the grind."
+  ],
+  "ecstatic": [
+    "{resets} resets over {hours:.1f} hours, and we finally caught it. Worth every second.",
+    "After {resets} resets in {hours:.1f} hours: shiny confirmed. I am not crying, you are.",
+    "{hours:.1f} hours and {resets} resets later, the shiny is ours. Magnificent."
+  ]
+}

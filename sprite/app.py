@@ -1,0 +1,235 @@
+"""HTTP entrypoint for the Sprite-side shiny hunter.
+
+``dispatch`` is a pure function so the replay rig and tests can exercise the
+full routing/authentication logic without sockets.  ``serve`` wraps it in a
+stdlib threaded HTTP server.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, Mapping
+
+from shared.bundle import AuthError, BundleError, TooLarge, Verifier, decode
+from shared.gateway import DEFAULT_BASE_URL, GatewayClient, UrllibTransport
+from sprite.confirm import Confirmer
+from sprite.hunt import Hunt
+from sprite.judge import SwitchbotDetectorAdapter
+from sprite.slack import SlackClient
+from sprite.store import HuntStore
+from sprite.uncle import Uncle
+
+__all__ = ["dispatch", "make_handler", "serve", "main"]
+
+_DEFAULT_PORT = 8080
+_DEFAULT_DB_PATH = "hunt.sqlite"
+_DEFAULT_MODEL = "openai/gpt-4o-mini"
+
+_POST_ROUTES = {"/encounter", "/status", "/answer", "/digest"}
+
+
+def _normalise_path(path: str) -> str:
+    raw = str(path or "")
+    try:
+        # Support absolute-form request targets and query strings.
+        route = urllib.parse.urlsplit(raw).path or "/"
+    except ValueError:
+        route = raw.split("?", 1)[0] or "/"
+    if len(route) > 1:
+        route = route.rstrip("/") or "/"
+    return route
+
+
+def _error(status: int, message: str) -> tuple[int, dict]:
+    return status, {"error": message}
+
+
+def _authenticate(verifier, body: bytes, headers: Mapping[str, str]) -> tuple[int, dict] | None:
+    try:
+        verifier.verify(body, headers or {})
+    except TooLarge:
+        return _error(413, "too large")
+    except AuthError as exc:
+        return _error(401, getattr(exc, "reason", "unauthorized") or "unauthorized")
+    except BundleError:
+        return _error(401, "unauthorized")
+    return None
+
+
+def dispatch(
+    method: str,
+    path: str,
+    headers: Mapping[str, str],
+    body: bytes,
+    hunt,
+    verifier,
+) -> tuple[int, dict]:
+    """Route one request.
+
+    Returns ``(status, obj)``; never touches the network.  Authentication runs
+    before body decoding so unsigned junk is a 401 rather than a 400.
+    """
+    verb = str(method or "").upper()
+    route = _normalise_path(path)
+    raw_body = body if isinstance(body, bytes) else bytes(body or b"")
+
+    if route == "/healthz" and verb == "GET":
+        return 200, {"ok": True}
+
+    if route not in _POST_ROUTES or verb != "POST":
+        return _error(404, "not found")
+
+    auth_failure = _authenticate(verifier, raw_body, headers)
+    if auth_failure is not None:
+        return auth_failure
+
+    if route == "/encounter":
+        try:
+            bundle = decode(raw_body)
+        except TooLarge:
+            return _error(413, "too large")
+        except BundleError as exc:
+            return _error(400, str(exc) or "bad bundle")
+        return 200, {"verdict": hunt.handle(bundle)}
+
+    if route == "/status":
+        return 200, {"verdict": hunt.status()}
+
+    if route == "/answer":
+        try:
+            payload = json.loads(raw_body.decode("utf-8")) if raw_body.strip() else {}
+        except (TypeError, ValueError, UnicodeDecodeError):
+            return _error(400, "bad answer payload")
+        if not isinstance(payload, dict):
+            return _error(400, "bad answer payload")
+        value = payload.get("answer")
+        if value not in ("yes", "no"):
+            return _error(400, "answer must be 'yes' or 'no'")
+        return 200, {"verdict": hunt.answer(value)}
+
+    # /digest
+    return 200, {"text": hunt.digest()}
+
+
+def make_handler(hunt, verifier):
+    """Build a request-handler class wired to ``hunt`` and ``verifier``."""
+    lock = threading.Lock()
+
+    class HuntHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        server_version = "shiny-uncle/1.0"
+
+        def _read_body(self) -> bytes:
+            raw_length = self.headers.get("Content-Length", "")
+            try:
+                length = int(raw_length)
+            except (TypeError, ValueError):
+                length = 0
+            if length <= 0:
+                return b""
+            return self.rfile.read(length)
+
+        def _respond(self, method: str) -> None:
+            body = self._read_body()
+            headers = dict(self.headers.items()) if self.headers else {}
+            try:
+                with lock:
+                    status, obj = dispatch(
+                        method, self.path, headers, body, hunt, verifier
+                    )
+            except Exception:
+                status, obj = _error(500, "internal error")
+
+            payload = json.dumps(obj, separators=(",", ":")).encode("utf-8")
+            self.close_connection = True
+            self.send_response(int(status))
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            try:
+                self.wfile.write(payload)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        def do_GET(self) -> None:  # noqa: N802 - stdlib naming
+            self._respond("GET")
+
+        def do_POST(self) -> None:  # noqa: N802 - stdlib naming
+            self._respond("POST")
+
+        def do_PUT(self) -> None:  # noqa: N802 - stdlib naming
+            self._respond("PUT")
+
+        def do_DELETE(self) -> None:  # noqa: N802 - stdlib naming
+            self._respond("DELETE")
+
+        def do_PATCH(self) -> None:  # noqa: N802 - stdlib naming
+            self._respond("PATCH")
+
+        def log_message(self, format: str, *args: Any) -> None:
+            # Keep service logs quiet; production can add structured logging.
+            return
+
+    return HuntHandler
+
+
+def serve(host: str, port: int, hunt, verifier) -> None:
+    """Serve the hunt API forever on ``host:port``."""
+    server = ThreadingHTTPServer((host, int(port)), make_handler(hunt, verifier))
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
+
+
+def _env(name: str, default: str | None = None) -> str | None:
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    return value
+
+
+def main() -> None:
+    """Run the production HTTP service configured from environment variables."""
+    secret = os.environ.get("HMAC_SECRET")
+    if not secret:
+        raise SystemExit("HMAC_SECRET is required")
+
+    port_raw = _env("PORT", str(_DEFAULT_PORT))
+    try:
+        port = int(str(port_raw))
+    except (TypeError, ValueError):
+        raise SystemExit("PORT must be an integer") from None
+
+    gateway_base = _env("GATEWAY_BASE_URL", DEFAULT_BASE_URL) or DEFAULT_BASE_URL
+    slack_connection = _env("SLACK_CONNECTION_ID", "") or ""
+    openrouter_connection = _env("OPENROUTER_CONNECTION_ID", "") or ""
+    slack_channel = _env("SLACK_CHANNEL", "") or ""
+    db_path = _env("DB_PATH", _DEFAULT_DB_PATH) or _DEFAULT_DB_PATH
+    model = _env("OPENROUTER_MODEL", _DEFAULT_MODEL) or _DEFAULT_MODEL
+
+    store = HuntStore(db_path)
+    gateway = GatewayClient(gateway_base, UrllibTransport())
+    detector = SwitchbotDetectorAdapter()
+    confirmer = Confirmer(gateway, openrouter_connection, model)
+    uncle = Uncle(gateway, openrouter_connection, model)
+    slack = SlackClient(gateway, slack_connection, slack_channel)
+
+    hunt = Hunt(store, detector, confirmer, uncle, slack)
+    verifier = Verifier(secret.encode("utf-8"))
+
+    try:
+        serve("0.0.0.0", port, hunt, verifier)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        store.close()
+
+
+if __name__ == "__main__":
+    main()

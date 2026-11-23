@@ -130,7 +130,14 @@ class Relay:
 
     @staticmethod
     def _reply_verdict(status: int, reply: object) -> str | None:
-        """Return a recognized verdict, or ``None`` for an unusable reply."""
+        """Return one of the explicit protocol verdicts, else ``None``.
+
+        Only a 200 response containing a dict with a string ``verdict`` of
+        exactly ``"continue"``, ``"hold"`` or ``"catch"`` is usable.  In
+        particular an unknown verdict string is *not* silently treated as a
+        hold: callers must retry the request instead of changing protocol
+        phases based on something they do not understand.
+        """
         if status != 200 or not isinstance(reply, dict):
             return None
         if "verdict" not in reply:
@@ -139,8 +146,7 @@ class Relay:
         if not isinstance(verdict, str):
             return None
         if verdict not in _VALID_VERDICTS:
-            # A string we do not understand is still an alarm state: hold.
-            return "hold"
+            return None
         return verdict
 
     def _prepare_encounter(self) -> bytes:
@@ -271,7 +277,8 @@ class Relay:
 
                 verdict = self._reply_verdict(status, reply)
                 if verdict is None:
-                    # Timeout/non-200/unparseable: resend the same bundle.
+                    # Timeout/non-200/unparseable/unknown: the same bundle is
+                    # re-sent (fresh signature, same body), never a reset.
                     last_verdict = "hold"
                     start_hold()
                     do_sleep()
@@ -286,7 +293,8 @@ class Relay:
                 if verdict == "catch":
                     return "catch"
 
-                # Valid hold (or unknown verdict mapped to hold): never reset.
+                # Explicit, well-formed hold: switch to polling /status and
+                # never reset until it resolves.
                 last_verdict = "hold"
                 pending_hold = True
                 start_hold()
@@ -309,6 +317,8 @@ class Relay:
 
             verdict = self._reply_verdict(status, reply)
             if verdict is None:
+                # Errors and unknown replies while polling mean we keep
+                # polling the same encounter, not resubmitting or resetting.
                 last_verdict = "hold"
                 continue
 

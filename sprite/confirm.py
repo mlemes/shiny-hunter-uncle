@@ -40,14 +40,6 @@ def _data_url(frame: bytes) -> str:
     return f"data:image/jpeg;base64,{encoded}"
 
 
-def _as_bool(value: object) -> bool:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        return value.strip().lower() in {"1", "true", "yes", "y"}
-    return bool(value)
-
-
 def _parse_reply(content: object) -> Confirmation | None:
     """Parse a model reply, tolerating markdown fences and stray prose."""
     if isinstance(content, dict):
@@ -86,10 +78,14 @@ def _parse_reply(content: object) -> Confirmation | None:
 
     if not isinstance(obj, dict) or "shiny" not in obj:
         return None
-    reason = obj.get("reason", "")
-    if not isinstance(reason, str):
-        reason = str(reason)
-    return Confirmation(shiny=_as_bool(obj.get("shiny")), reason=reason)
+    shiny = obj.get("shiny")
+    reason = obj.get("reason")
+    # The reply is only trustworthy when it matches the contract exactly:
+    # ``shiny`` must be a real JSON boolean and ``reason`` a string.  Anything
+    # else is treated as an unusable reply by the caller (fail toward alerting).
+    if not isinstance(shiny, bool) or not isinstance(reason, str):
+        return None
+    return Confirmation(shiny=shiny, reason=reason)
 
 
 class Confirmer:

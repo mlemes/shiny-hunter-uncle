@@ -230,16 +230,94 @@ def test_run_non_200_and_malformed_replies_resend_same_encounter():
     assert len(set(bodies)) == 1
 
 
-def test_run_unknown_verdict_is_a_hold_then_status_resolves():
+def test_run_unknown_verdict_resends_the_same_encounter_before_status():
     uploader = ScriptedUploader(
-        encounter=[(200, {"verdict": "surprise"})],
+        encounter=[
+            (200, {"verdict": "surprise"}),
+            (200, {"verdict": "hold"}),
+        ],
         status=[(200, {"verdict": "catch"})],
     )
-    relay, controller, _, _ = make_relay(uploader)
+    relay, controller, recorder, _ = make_relay(uploader)
 
     assert relay.run(max_iterations=1) == "catch"
     assert controller.resets == 1
+    assert recorder.seqs == [0]
+
+    encounters = encounter_calls(uploader)
+    assert len(encounters) == 2
+    assert len({call["body"] for call in encounters}) == 1
     assert len(status_calls(uploader)) == 1
+    # Signing is fresh for every retry even though the bundle body is identical.
+    assert len({call["headers"]["X-Nonce"] for call in encounters}) == 2
+
+
+@pytest.mark.parametrize(
+    "bad_reply",
+    [
+        TimeoutError("timed out"),
+        ConnectionError("offline"),
+        (500, {"verdict": "hold"}),
+        (200, {}),
+        (200, {"no_verdict": True}),
+        (200, {"verdict": "mystery"}),
+        (200, {"verdict": None}),
+        (200, ["hold"]),
+    ],
+)
+def test_run_bad_encounter_reply_resends_same_bundle_and_never_resets(bad_reply):
+    uploader = ScriptedUploader(
+        encounter=[bad_reply, (200, {"verdict": "continue"})],
+    )
+    relay, controller, recorder, sleeps = make_relay(uploader)
+
+    assert relay.run(max_iterations=1) == "continue"
+    assert controller.resets == 1
+    assert recorder.seqs == [0]
+    assert status_calls(uploader) == []
+
+    encounters = encounter_calls(uploader)
+    assert len(encounters) == 2
+    assert len({call["body"] for call in encounters}) == 1
+    assert len(sleeps) == 1
+
+
+def test_run_only_explicit_hold_switches_to_status_polling():
+    uploader = ScriptedUploader(
+        encounter=[(200, {"verdict": "hold"})],
+        status=[
+            (200, {"verdict": "hold"}),
+            (200, {"verdict": "continue"}),
+        ],
+    )
+    relay, controller, _, sleeps = make_relay(uploader)
+
+    assert relay.run(max_iterations=1) == "continue"
+    assert controller.resets == 1
+    assert len(encounter_calls(uploader)) == 1
+    assert len(status_calls(uploader)) == 2
+    # One sleep before each status poll; no extra encounter retry happened.
+    assert len(sleeps) == 2
+
+
+def test_run_status_errors_and_unknown_replies_keep_polling_status():
+    uploader = ScriptedUploader(
+        encounter=[(200, {"verdict": "hold"})],
+        status=[
+            ConnectionError("offline"),
+            (503, {"verdict": "hold"}),
+            (200, {}),
+            (200, {"verdict": "surprise"}),
+            (200, {"verdict": "catch"}),
+        ],
+    )
+    relay, controller, recorder, _ = make_relay(uploader)
+
+    assert relay.run(max_iterations=1) == "catch"
+    assert controller.resets == 1
+    assert recorder.seqs == [0]
+    assert len(encounter_calls(uploader)) == 1
+    assert len(status_calls(uploader)) == 5
 
 
 def test_run_status_failure_does_not_reset():

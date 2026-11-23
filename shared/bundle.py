@@ -12,6 +12,8 @@ import binascii
 import hashlib
 import hmac
 import json
+import math
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -262,18 +264,42 @@ class Verifier:
         except (TypeError, ValueError):
             raise AuthError("stale") from None
 
+        # NaN/inf parse as floats but have no meaningful skew relationship.
+        if not math.isfinite(ts):
+            raise AuthError("stale")
+
         now = float(self._clock())
-        if abs(now - ts) > self.max_skew:
+        if not math.isfinite(now) or abs(now - ts) > self.max_skew:
             raise AuthError("stale")
 
         expected = _signature(self._secret, str(ts_raw), str(nonce), body)
-        supplied = str(signature).strip().lower()
+        # Never let a malformed signature reach compare_digest: non-ASCII str
+        # values raise TypeError there instead of failing authentication.
+        if isinstance(signature, bytes):
+            try:
+                supplied = signature.decode("ascii")
+            except UnicodeDecodeError:
+                raise AuthError("bad_signature") from None
+        elif isinstance(signature, str):
+            supplied = signature
+        else:
+            raise AuthError("bad_signature")
+        supplied = supplied.strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", supplied):
+            raise AuthError("bad_signature")
         if not hmac.compare_digest(expected, supplied):
             raise AuthError("bad_signature")
 
-        # Only remember nonces we actually authenticated.
-        cutoff = now - self.max_skew
-        self._nonces = {n: seen for n, seen in self._nonces.items() if seen >= cutoff}
-        if str(nonce) in self._nonces:
+        # Only remember nonces we actually authenticated.  A nonce is retained
+        # until *its own* timestamp leaves the acceptance window, so a
+        # future-dated request cannot be replayed after a clock-relative
+        # eviction that ignores its timestamp.
+        self._nonces = {
+            n: seen
+            for n, seen in self._nonces.items()
+            if seen + self.max_skew >= now
+        }
+        key = str(nonce)
+        if key in self._nonces:
             raise AuthError("replay")
-        self._nonces[str(nonce)] = now
+        self._nonces[key] = ts

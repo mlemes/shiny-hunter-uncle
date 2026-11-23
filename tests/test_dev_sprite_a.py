@@ -266,7 +266,11 @@ def test_store_counts_seen_verdicts_and_kv(tmp_path):
 
     assert store.count() == 2
     assert store.alarms() == 1
-    assert store.started_at() == 1000.0
+    # started_at is a persisted kv value, not derived from encounter ts.
+    started = store.started_at()
+    assert isinstance(started, float)
+    assert started != 1000.0
+    assert store.started_at() == started
     row = store.seen("enc-1")
     assert row is not None
     assert row["alarm"] is True

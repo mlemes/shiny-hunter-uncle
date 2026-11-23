@@ -10,6 +10,8 @@ from pathlib import Path
 
 __all__ = ["HuntStore"]
 
+_STARTED_AT_KEY = "started_at"
+
 
 class HuntStore:
     def __init__(self, path: str):
@@ -103,13 +105,21 @@ class HuntStore:
         return int(row["n"])
 
     def started_at(self) -> float:
+        """Return the hunt start time, persisted once for the store's lifetime.
+
+        The value is captured with :func:`time.time` the first time it is
+        needed and stored in the ``state`` kv table, so reopening a file-backed
+        store returns the exact same float.  Encounter timestamps are replay
+        data and deliberately never influence it.
+        """
         with self._lock:
-            row = self._conn.execute(
-                "SELECT MIN(ts) AS started FROM encounters"
-            ).fetchone()
-        if row is None or row["started"] is None:
-            return time.time()
-        return float(row["started"])
+            value = self.get_state(_STARTED_AT_KEY)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                return float(value)
+
+            started = float(time.time())
+            self.set_state(_STARTED_AT_KEY, started)
+            return started
 
     def get_state(self, key: str, default=None):
         with self._lock:

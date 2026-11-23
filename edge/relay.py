@@ -311,15 +311,21 @@ class Relay:
             try:
                 status, reply = self._post("/status", b"")
             except Exception:
+                # A failed status poll is not trustworthy: fall back to
+                # re-sending the same bundle to /encounter (never a reset).
                 last_verdict = "hold"
                 start_hold()
+                do_sleep()
+                pending_hold = False
                 continue
 
             verdict = self._reply_verdict(status, reply)
             if verdict is None:
-                # Errors and unknown replies while polling mean we keep
-                # polling the same encounter, not resubmitting or resetting.
+                # Non-200/unparseable/unknown status replies are just as
+                # untrustworthy: re-send the same bundle after the poll delay.
                 last_verdict = "hold"
+                do_sleep()
+                pending_hold = False
                 continue
 
             if verdict == "continue":

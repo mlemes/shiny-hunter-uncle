@@ -300,9 +300,9 @@ def test_run_only_explicit_hold_switches_to_status_polling():
     assert len(sleeps) == 2
 
 
-def test_run_status_errors_and_unknown_replies_keep_polling_status():
+def test_run_bad_status_replies_resend_same_bundle_to_encounter():
     uploader = ScriptedUploader(
-        encounter=[(200, {"verdict": "hold"})],
+        encounter=[(200, {"verdict": "hold"})] * 5,
         status=[
             ConnectionError("offline"),
             (503, {"verdict": "hold"}),
@@ -316,28 +316,42 @@ def test_run_status_errors_and_unknown_replies_keep_polling_status():
     assert relay.run(max_iterations=1) == "catch"
     assert controller.resets == 1
     assert recorder.seqs == [0]
-    assert len(encounter_calls(uploader)) == 1
-    assert len(status_calls(uploader)) == 5
+
+    encounters = encounter_calls(uploader)
+    statuses = status_calls(uploader)
+    assert len(encounters) == 5
+    assert len({call["body"] for call in encounters}) == 1
+    assert len(statuses) == 5
+    assert all(call["resets"] == 1 for call in statuses)
+
+    # Every untrustworthy /status reply falls back to /encounter, never to a
+    # reset or to another blind /status poll.
+    paths = [call["path"] for call in uploader.calls]
+    for index, path in enumerate(paths):
+        if path.endswith("/status") and index + 1 < len(paths):
+            assert paths[index + 1].endswith("/encounter")
 
 
-def test_run_status_failure_does_not_reset():
+def test_run_status_network_failure_falls_back_without_reset():
     uploader = ScriptedUploader(
         encounter=[
             (200, {"verdict": "hold"}),
             (200, {"verdict": "continue"}),
         ],
-        status=[
-            ConnectionError("offline"),
-            (200, {"verdict": "continue"}),
-        ],
+        status=[ConnectionError("offline")],
     )
-    relay, controller, _, _ = make_relay(uploader)
+    relay, controller, recorder, _ = make_relay(uploader)
 
-    assert relay.run(max_iterations=2) == "continue"
-    assert controller.resets == 2
+    assert relay.run(max_iterations=1) == "continue"
+    assert controller.resets == 1
+    assert recorder.seqs == [0]
+
+    encounters = encounter_calls(uploader)
+    assert len(encounters) == 2
+    assert len({call["body"] for call in encounters}) == 1
     status = status_calls(uploader)
+    assert len(status) == 1
     assert status[0]["resets"] == 1
-    assert status[1]["resets"] == 1
 
 
 def test_run_zero_iterations_does_not_reset():

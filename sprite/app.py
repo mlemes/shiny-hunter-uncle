@@ -268,8 +268,10 @@ def main() -> None:
         window_raw = _env("SPARKLE_WINDOW", "") or ""
         window = None
         if window_raw:
-            lo, hi = window_raw.split(",")
+            lo, hi = window_raw.replace(":", ",").split(",")
             window = (int(lo), int(hi))
+            if window[0] < 0 or window[0] > window[1]:
+                raise SystemExit("SPARKLE_WINDOW must be lo:hi with 0 <= lo <= hi")
         detector = SwitchbotDetectorAdapter.from_checkpoint(
             sparkle_model, window=window
         )

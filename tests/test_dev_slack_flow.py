@@ -11,7 +11,7 @@ from shared.gateway import FakeTransport, GatewayClient
 from sprite.slack import SlackClient
 
 FRAME = b"\xff\xd8\xff\xe0slack-flow-frame"
-UPLOAD_URL = "https://uploads.slack.test/upload/file"
+UPLOAD_URL = "https://files.slack.com/upload/v1/file"
 
 
 def _client(transport):
@@ -29,7 +29,7 @@ def _script_upload(transport, *, upload_status=200, complete_ok=True):
         200,
         {"ok": True, "upload_url": UPLOAD_URL, "file_id": "F123"},
     )
-    transport.add("POST", "/upload/file", upload_status, b"")
+    transport.add("POST", "/upload/v1/file", upload_status, b"")
     transport.add(
         "POST",
         "files.completeUploadExternal",
@@ -84,7 +84,7 @@ def test_upload_uses_the_three_step_external_flow():
 def test_upload_stops_when_start_response_is_incomplete(response):
     transport = FakeTransport()
     transport.add("POST", "files.getUploadURLExternal", 200, response)
-    transport.add("POST", "/upload/file", 200, b"")
+    transport.add("POST", "/upload/v1/file", 200, b"")
     transport.add("POST", "files.completeUploadExternal", 200, {"ok": True})
 
     assert _client(transport).upload("frame.jpg", FRAME, "comment") is None
@@ -117,7 +117,7 @@ def test_upload_stops_when_complete_reports_not_ok():
 def test_upload_swallows_transport_exceptions_without_later_steps():
     class FailingRawTransport(FakeTransport):
         def request(self, method, url, headers, body):
-            if url.endswith("/upload/file"):
+            if url.endswith("/upload/v1/file"):
                 self.calls.append(
                     {"method": method, "url": url, "headers": headers, "body": body}
                 )
@@ -156,3 +156,19 @@ def test_reactions_use_form_encoding_and_handle_failures():
     unavailable = FakeTransport()
     unavailable.add("POST", "reactions.get", 403, b"denied")
     assert _client(unavailable).reactions("1") == []
+
+
+def test_upload_refuses_non_slack_upload_url():
+    from shared.gateway import FakeTransport, GatewayClient
+    from sprite.slack import SlackClient
+
+    transport = FakeTransport()
+    transport.add(
+        "POST",
+        "files.getUploadURLExternal",
+        200,
+        {"ok": True, "upload_url": "https://evil.example/upload", "file_id": "F1"},
+    )
+    client = SlackClient(GatewayClient("https://gw.invalid/v1", transport), "c", "ch")
+    client.upload("a.jpg", b"x", "hi")
+    assert len(transport.calls) == 1

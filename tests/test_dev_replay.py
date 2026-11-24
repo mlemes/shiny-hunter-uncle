@@ -122,7 +122,7 @@ def test_e2e_50_encounters_shiny_at_25_holds_then_catches():
     ]
     assert len(get_urls) == 1
     assert len(complete_urls) == 1
-    assert "https://uploads.slack.test/upload/file" in urls
+    assert "https://files.slack.com/upload/v1/file" in urls
     for call in rig.transport.calls:
         lowered = {key.lower() for key in call["headers"]}
         assert "authorization" not in lowered

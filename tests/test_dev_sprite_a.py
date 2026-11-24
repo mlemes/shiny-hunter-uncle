@@ -203,11 +203,11 @@ def _add_upload_flow(transport, *, upload_status=200, complete_ok=True):
         200,
         {
             "ok": True,
-            "upload_url": "https://uploads.slack.test/upload/file",
+            "upload_url": "https://files.slack.com/upload/v1/file",
             "file_id": "F123",
         },
     )
-    transport.add("POST", "/upload/file", upload_status, b"")
+    transport.add("POST", "/upload/v1/file", upload_status, b"")
     transport.add(
         "POST", "files.completeUploadExternal", 200, {"ok": complete_ok}
     )
@@ -232,7 +232,7 @@ def test_slack_post_upload_reactions_and_no_auth():
     urls = [call["url"] for call in transport.calls]
     assert any("slack/conn-slack/chat.postMessage" in url for url in urls)
     assert any("slack/conn-slack/files.getUploadURLExternal" in url for url in urls)
-    assert "https://uploads.slack.test/upload/file" in urls
+    assert "https://files.slack.com/upload/v1/file" in urls
     assert any(
         "slack/conn-slack/files.completeUploadExternal" in url for url in urls
     )
@@ -245,7 +245,7 @@ def test_slack_post_upload_reactions_and_no_auth():
     assert form == {"filename": ["frame.jpg"], "length": [str(len(JPEG))]}
     assert start["headers"]["Content-Type"] == "application/x-www-form-urlencoded"
 
-    raw = next(c for c in transport.calls if c["url"].endswith("/upload/file"))
+    raw = next(c for c in transport.calls if c["url"].endswith("/upload/v1/file"))
     assert raw["body"] == JPEG
     assert raw["headers"] == {"Content-Type": "application/octet-stream"}
 

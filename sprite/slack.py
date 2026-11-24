@@ -46,6 +46,13 @@ def classify_reactions(names) -> str | None:
     return None
 
 
+def _is_slack_upload_url(url: str) -> bool:
+    """Only upload to https Slack hosts; the URL comes from an API reply."""
+    parts = urllib.parse.urlsplit(url)
+    host = (parts.hostname or "").lower()
+    return parts.scheme == "https" and (host == "slack.com" or host.endswith(".slack.com"))
+
+
 def _reaction_names(response: dict) -> list[str]:
     candidates = []
     if isinstance(response, dict):
@@ -101,6 +108,8 @@ class SlackClient:
             upload_url = response.get("upload_url")
             file_id = response.get("file_id")
             if not response.get("ok") or not upload_url or not file_id:
+                return None
+            if not _is_slack_upload_url(str(upload_url)):
                 return None
 
             status, _ = self.gateway.transport.request(

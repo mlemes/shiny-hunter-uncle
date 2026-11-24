@@ -78,11 +78,11 @@ def add_upload(transport):
         200,
         {
             "ok": True,
-            "upload_url": "https://uploads.slack.test/upload/file",
+            "upload_url": "https://files.slack.com/upload/v1/file",
             "file_id": "F123",
         },
     )
-    transport.add("POST", "/upload/file", 200, b"")
+    transport.add("POST", "/upload/v1/file", 200, b"")
     transport.add("POST", "files.completeUploadExternal", 200, {"ok": True})
 
 
@@ -173,7 +173,7 @@ def test_alarm_holds_posts_alert_and_upload_without_auth_headers():
     )
     form = urllib.parse.parse_qs(start["body"].decode())
     assert form["filename"][0].endswith(".jpg")
-    raw = next(c for c in transport.calls if c["url"].endswith("/upload/file"))
+    raw = next(c for c in transport.calls if c["url"].endswith("/upload/v1/file"))
     assert raw["body"] == JPEG
     complete = next(
         c for c in transport.calls if "files.completeUploadExternal" in c["url"]
@@ -577,7 +577,7 @@ def test_held_retry_with_other_bundle_posts_text_and_declines_its_frame():
         c for c in transport.calls if "files.getUploadURLExternal" in c["url"]
     ]
     assert len(uploads) == 1
-    raw = next(c for c in transport.calls if c["url"].endswith("/upload/file"))
+    raw = next(c for c in transport.calls if c["url"].endswith("/upload/v1/file"))
     assert raw["body"] == JPEG
     assert not [c for c in transport.calls if "chat.postMessage" in c["url"]][1:]
 

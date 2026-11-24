@@ -39,6 +39,7 @@ _SLACK_CONNECTION = "replay-slack"
 _OPENROUTER_CONNECTION = "replay-openrouter"
 _SLACK_CHANNEL = "replay-channel"
 _MODEL = "replay-model"
+_UPLOAD_URL = "https://uploads.slack.test/upload/file"
 
 _SHINY_REPLY = {
     "choices": [
@@ -145,8 +146,17 @@ def _script_defaults(transport: FakeTransport) -> None:
             200,
             {"ok": True, "ts": f"1700000000.{index:06d}"},
         )
-    for _ in range(8):
-        transport.add("POST", "files.uploadV2", 200, {"ok": True})
+    for index in range(8):
+        transport.add(
+            "POST",
+            "files.getUploadURLExternal",
+            200,
+            {"ok": True, "upload_url": _UPLOAD_URL, "file_id": f"F{index}"},
+        )
+        transport.add("POST", "/upload/file", 200, b"")
+        transport.add(
+            "POST", "files.completeUploadExternal", 200, {"ok": True}
+        )
     for _ in range(32):
         transport.add("POST", "chat/completions", 200, _SHINY_REPLY)
     for _ in range(8):

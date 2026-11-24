@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -86,7 +87,7 @@ def test_confirmer_sends_openai_style_vision_request():
     assert result.reason == "plain"
 
     call = transport.calls[0]
-    assert "openrouter/conn-openrouter/chat/completions" in call["url"]
+    assert "openrouter/conn-openrouter/v1/chat/completions" in call["url"]
     body = json.loads(call["body"])
     assert body["model"] == "vision-model"
     text = body["messages"][0]["content"][0]["text"]
@@ -195,10 +196,27 @@ def test_uncle_llm_failure_falls_back_to_template(tmp_path):
 # ---------------------------------------------------------------------------
 
 
+def _add_upload_flow(transport, *, upload_status=200, complete_ok=True):
+    transport.add(
+        "POST",
+        "files.getUploadURLExternal",
+        200,
+        {
+            "ok": True,
+            "upload_url": "https://uploads.slack.test/upload/file",
+            "file_id": "F123",
+        },
+    )
+    transport.add("POST", "/upload/file", upload_status, b"")
+    transport.add(
+        "POST", "files.completeUploadExternal", 200, {"ok": complete_ok}
+    )
+
+
 def test_slack_post_upload_reactions_and_no_auth():
     transport = FakeTransport()
     transport.add("POST", "chat.postMessage", 200, {"ok": True, "ts": "111.222"})
-    transport.add("POST", "files.uploadV2", 200, {"ok": True})
+    _add_upload_flow(transport)
     transport.add(
         "POST",
         "reactions.get",
@@ -211,22 +229,46 @@ def test_slack_post_upload_reactions_and_no_auth():
     assert slack.upload("frame.jpg", JPEG, "the suspect") is None
     assert slack.reactions("111.222") == ["tada", "x"]
 
-    assert "slack/conn-slack/chat.postMessage" in transport.calls[0]["url"]
-    assert "slack/conn-slack/files.uploadV2" in transport.calls[1]["url"]
-    assert "slack/conn-slack/reactions.get" in transport.calls[2]["url"]
+    urls = [call["url"] for call in transport.calls]
+    assert any("slack/conn-slack/chat.postMessage" in url for url in urls)
+    assert any("slack/conn-slack/files.getUploadURLExternal" in url for url in urls)
+    assert "https://uploads.slack.test/upload/file" in urls
+    assert any(
+        "slack/conn-slack/files.completeUploadExternal" in url for url in urls
+    )
+    assert any("slack/conn-slack/reactions.get" in url for url in urls)
+
+    start = next(
+        c for c in transport.calls if "files.getUploadURLExternal" in c["url"]
+    )
+    form = urllib.parse.parse_qs(start["body"].decode())
+    assert form == {"filename": ["frame.jpg"], "length": [str(len(JPEG))]}
+    assert start["headers"]["Content-Type"] == "application/x-www-form-urlencoded"
+
+    raw = next(c for c in transport.calls if c["url"].endswith("/upload/file"))
+    assert raw["body"] == JPEG
+    assert raw["headers"] == {"Content-Type": "application/octet-stream"}
+
+    complete = next(
+        c for c in transport.calls if "files.completeUploadExternal" in c["url"]
+    )
+    assert json.loads(complete["body"]) == {
+        "files": [{"id": "F123", "title": "frame.jpg"}],
+        "channel_id": "#family",
+        "initial_comment": "the suspect",
+    }
+
+    reaction = next(c for c in transport.calls if "reactions.get" in c["url"])
+    form = urllib.parse.parse_qs(reaction["body"].decode())
+    assert form == {"channel": ["#family"], "timestamp": ["111.222"]}
+
     for call in transport.calls:
         headers = {k.lower(): v for k, v in call["headers"].items()}
         assert "authorization" not in headers
         assert "cookie" not in headers
 
 
-def test_slack_upload_falls_back_and_swallows_unavailable():
-    transport = FakeTransport()
-    transport.add("POST", "files.upload", 200, {"ok": True})
-    slack = SlackClient(client_with(transport), "c", "chan")
-    assert slack.upload("f", JPEG, "c") is None
-    assert "files.upload" in transport.calls[-1]["url"]
-
+def test_slack_upload_never_raises_when_gateway_unavailable():
     empty = FakeTransport()
     assert SlackClient(client_with(empty), "c", "chan").upload("f", JPEG, "c") is None
     assert SlackClient(client_with(FakeTransport()), "c", "chan").reactions("1") == []

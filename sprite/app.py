@@ -34,7 +34,7 @@ __all__ = ["dispatch", "make_handler", "serve", "main"]
 
 _DEFAULT_PORT = 8080
 _DEFAULT_DB_PATH = "hunt.sqlite"
-_DEFAULT_MODEL = "openai/gpt-4o-mini"
+_DEFAULT_MODEL = "google/gemini-3.5-flash-lite"
 
 # Read timeout for a client connection, so a stalled upload cannot pin a
 # handler thread forever.
@@ -263,7 +263,18 @@ def main() -> None:
 
     store = HuntStore(db_path)
     gateway = GatewayClient(gateway_base, UrllibTransport())
-    detector = SwitchbotDetectorAdapter()
+    sparkle_model = _env("SPARKLE_MODEL", "") or ""
+    if sparkle_model:
+        window_raw = _env("SPARKLE_WINDOW", "") or ""
+        window = None
+        if window_raw:
+            lo, hi = window_raw.split(",")
+            window = (int(lo), int(hi))
+        detector = SwitchbotDetectorAdapter.from_checkpoint(
+            sparkle_model, window=window
+        )
+    else:
+        detector = SwitchbotDetectorAdapter()
     confirmer = Confirmer(gateway, openrouter_connection, model)
     uncle = Uncle(gateway, openrouter_connection, model)
     slack = SlackClient(gateway, slack_connection, slack_channel)

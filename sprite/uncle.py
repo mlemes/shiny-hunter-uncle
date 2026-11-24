@@ -154,7 +154,7 @@ class Uncle:
                 response = self.gateway.call(
                     "openrouter",
                     self.connection_id,
-                    "chat/completions",
+                    "v1/chat/completions",
                     json=self._llm_body(stats, caught, current_mood),
                 )
                 choices = response.get("choices") or []

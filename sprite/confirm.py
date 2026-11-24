@@ -113,7 +113,7 @@ class Confirmer:
             response = self.gateway.call(
                 "openrouter",
                 self.connection_id,
-                "chat/completions",
+                "v1/chat/completions",
                 json=self._body(frames),
             )
             choices = response.get("choices") or []

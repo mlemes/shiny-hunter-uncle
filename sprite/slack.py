@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import base64
+import urllib.parse
 
 from shared.gateway import GatewayClient, GatewayError
 
@@ -88,28 +88,43 @@ class SlackClient:
         return "" if ts is None else str(ts)
 
     def upload(self, filename: str, data: bytes, comment: str) -> None:
-        payload = {
-            "channel": self.channel,
-            "filename": filename,
-            "content": base64.b64encode(bytes(data)).decode("ascii"),
-            "initial_comment": comment,
-            # Some gateway/Slack upload flows use these aliases.
-            "file": base64.b64encode(bytes(data)).decode("ascii"),
-            "comment": comment,
-        }
         try:
-            self.gateway.call(
-                "slack", self.connection_id, "files.uploadV2", json=payload
+            response = self.gateway.call(
+                "slack",
+                self.connection_id,
+                "files.getUploadURLExternal",
+                data=urllib.parse.urlencode(
+                    {"filename": filename, "length": len(data)}
+                ).encode(),
+                content_type="application/x-www-form-urlencoded",
             )
-            return None
-        except GatewayError:
-            pass
+            upload_url = response.get("upload_url")
+            file_id = response.get("file_id")
+            if not response.get("ok") or not upload_url or not file_id:
+                return None
 
-        try:
-            self.gateway.call(
-                "slack", self.connection_id, "files.upload", json=payload
+            status, _ = self.gateway.transport.request(
+                "POST",
+                str(upload_url),
+                {"Content-Type": "application/octet-stream"},
+                bytes(data),
             )
-        except GatewayError:
+            if not 200 <= int(status) < 300:
+                return None
+
+            completed = self.gateway.call(
+                "slack",
+                self.connection_id,
+                "files.completeUploadExternal",
+                json={
+                    "files": [{"id": file_id, "title": filename}],
+                    "channel_id": self.channel,
+                    "initial_comment": comment,
+                },
+            )
+            if completed.get("ok") is False:
+                return None
+        except (GatewayError, Exception):
             # An unavailable attachment should not stop the alert text itself.
             pass
         return None
@@ -120,8 +135,13 @@ class SlackClient:
                 "slack",
                 self.connection_id,
                 "reactions.get",
-                json={"channel": self.channel, "timestamp": ts},
+                data=urllib.parse.urlencode(
+                    {"channel": self.channel, "timestamp": ts}
+                ).encode(),
+                content_type="application/x-www-form-urlencoded",
             )
         except GatewayError:
+            return []
+        if response.get("ok") is False:
             return []
         return _reaction_names(response)

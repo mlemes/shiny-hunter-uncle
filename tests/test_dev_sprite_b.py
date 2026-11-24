@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import base64
 import http.client
 import json
 import threading
+import urllib.parse
 from http.server import ThreadingHTTPServer
 
 import pytest
@@ -72,7 +72,18 @@ def add_slack_post(transport, ts):
 
 
 def add_upload(transport):
-    transport.add("POST", "files.uploadV2", 200, {"ok": True})
+    transport.add(
+        "POST",
+        "files.getUploadURLExternal",
+        200,
+        {
+            "ok": True,
+            "upload_url": "https://uploads.slack.test/upload/file",
+            "file_id": "F123",
+        },
+    )
+    transport.add("POST", "/upload/file", 200, b"")
+    transport.add("POST", "files.completeUploadExternal", 200, {"ok": True})
 
 
 def add_reactions(transport, names):
@@ -157,10 +168,17 @@ def test_alarm_holds_posts_alert_and_upload_without_auth_headers():
     post = next(c for c in transport.calls if "chat.postMessage" in c["url"])
     assert "Alert uncle line" in json.loads(post["body"])["text"]
 
-    upload = next(c for c in transport.calls if "files.uploadV2" in c["url"])
-    payload = json.loads(upload["body"])
-    assert payload["filename"].endswith(".jpg")
-    assert base64.b64decode(payload["content"]) == JPEG
+    start = next(
+        c for c in transport.calls if "files.getUploadURLExternal" in c["url"]
+    )
+    form = urllib.parse.parse_qs(start["body"].decode())
+    assert form["filename"][0].endswith(".jpg")
+    raw = next(c for c in transport.calls if c["url"].endswith("/upload/file"))
+    assert raw["body"] == JPEG
+    complete = next(
+        c for c in transport.calls if "files.completeUploadExternal" in c["url"]
+    )
+    assert json.loads(complete["body"])["files"][0]["id"] == "F123"
 
     for call in transport.calls:
         lowered = {k.lower() for k in call["headers"]}
@@ -548,15 +566,19 @@ def test_held_retry_with_other_bundle_posts_text_and_declines_its_frame():
     posted = json.loads(posts[0]["body"])["text"]
     assert "Encounter held" in posted and "seq 7" in posted
     assert "other" not in posted
-    assert not [c for c in transport.calls if "files.upload" in c["url"]]
+    assert not [
+        c for c in transport.calls if "files.getUploadURLExternal" in c["url"]
+    ]
 
     # Only a repeat of the actual held encounter may supply its frame.
     held = make_bundle("held", 7, shiny=True)
     assert hunt.handle(held) == "hold"
-    uploads = [c for c in transport.calls if "files.uploadV2" in c["url"]]
+    uploads = [
+        c for c in transport.calls if "files.getUploadURLExternal" in c["url"]
+    ]
     assert len(uploads) == 1
-    payload = json.loads(uploads[0]["body"])
-    assert base64.b64decode(payload["content"]) == JPEG
+    raw = next(c for c in transport.calls if c["url"].endswith("/upload/file"))
+    assert raw["body"] == JPEG
     assert not [c for c in transport.calls if "chat.postMessage" in c["url"]][1:]
 
 

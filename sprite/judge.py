@@ -64,6 +64,38 @@ class SwitchbotDetectorAdapter:
     def __init__(self, impl: Detector | None = None):
         self.impl = impl
 
+    @classmethod
+    def from_checkpoint(
+        cls,
+        model_path,
+        *,
+        window=None,
+        tau: float = 0.5,
+        r: int = 12,
+        tau_relaxed: float = 0.14,
+        r_relaxed: int = 12,
+        threads: int | None = None,
+    ) -> "SwitchbotDetectorAdapter":
+        """Build an adapter backed by a SparkleNet checkpoint.
+
+        Imports the torch-backed detector lazily so this module stays free of
+        numpy/torch at import time.
+        """
+
+        from sprite.sparkle import SparkleImpl
+        from sprite.sparkle_torch import make_score_fn
+
+        score_fn = make_score_fn(model_path, threads=threads)
+        impl = SparkleImpl(
+            score_fn,
+            tau=tau,
+            r=r,
+            tau_relaxed=tau_relaxed,
+            r_relaxed=r_relaxed,
+            window=window,
+        )
+        return cls(impl=impl)
+
     def judge(self, evidence: Evidence) -> Verdict:
         if self.impl is None:
             raise NotImplementedError(

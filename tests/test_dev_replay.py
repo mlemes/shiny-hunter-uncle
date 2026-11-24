@@ -114,8 +114,15 @@ def test_e2e_50_encounters_shiny_at_25_holds_then_catches():
     reaction_index = next(i for i, url in enumerate(urls) if url.endswith(REACTIONS))
     assert alert_index < reaction_index
 
-    # The alert itself carried a frame upload and the hub did not leak creds.
-    assert any(url.endswith("files.uploadV2") for url in urls)
+    # The alert itself carried exactly one external frame upload and the hub
+    # did not leak creds.
+    get_urls = [url for url in urls if url.endswith("files.getUploadURLExternal")]
+    complete_urls = [
+        url for url in urls if url.endswith("files.completeUploadExternal")
+    ]
+    assert len(get_urls) == 1
+    assert len(complete_urls) == 1
+    assert "https://uploads.slack.test/upload/file" in urls
     for call in rig.transport.calls:
         lowered = {key.lower() for key in call["headers"]}
         assert "authorization" not in lowered

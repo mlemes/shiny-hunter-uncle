@@ -181,15 +181,23 @@ class WalkController:
         if self.stuck:
             raise RuntimeError("controller is stuck")
 
-        latest = self.feed.latest_full()
-        if latest is not None and self.in_battle(latest):
-            def grab():
-                return self.feed.latest_full()
+        self.cue_index = None
+        # The detector is reset for every walk so its first frame can never be
+        # a flash left over from the previous encounter.
+        detector = self.detector
+        detector.reset()
+        try:
+            latest = self.feed.latest_full()
+            if latest is not None and self.in_battle(latest):
+                def grab():
+                    return self.feed.latest_full()
 
-            if not self.flee(grab):
-                self.stuck = True
-                self.pad.neutral()
-                raise RuntimeError("flee failed")
+                if not self.flee(grab):
+                    self.stuck = True
+                    raise RuntimeError("flee failed")
+        except BaseException:
+            self._neutral()
+            raise
 
         self.cue_index = None
         self._walker_error = None
@@ -197,20 +205,18 @@ class WalkController:
         self._stop = stop
         walker = threading.Thread(target=self._walk_loop, args=(stop,), daemon=True)
         self._walker = walker
-        walker.start()
-
-        # The detector is reset for every walk so its first frame can never be
-        # a flash left over from the previous encounter.
-        detector = self.detector
-        detector.reset()
-
         try:
+            walker.start()
             start = self.clock()
             index = int(self.feed.count())
             while True:
                 error = self._walker_error
                 if error is not None:
                     raise error
+
+                feed_error = getattr(self.feed, "error", None)
+                if feed_error:
+                    raise RuntimeError(f"capture failed: {feed_error}")
 
                 if self.clock() - start >= self.timeout_s:
                     raise NoBattle("no battle detected")

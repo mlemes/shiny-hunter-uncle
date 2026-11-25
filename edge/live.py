@@ -129,6 +129,10 @@ class CvFeed(FrameFeed):
         deadline = time.monotonic() + 5.0
         while self.count() < SETTLE_FRAMES and time.monotonic() < deadline:
             time.sleep(0.02)
+        if self.error or self.count() < SETTLE_FRAMES:
+            reason = self.error or "capture did not settle"
+            self.stop()
+            raise RuntimeError(f"capture not usable: {reason}")
 
     def stop(self) -> None:
         self._stop.set()

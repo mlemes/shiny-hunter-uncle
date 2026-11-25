@@ -23,7 +23,7 @@ from pathlib import Path
 from edge.relay import HttpUploader, Relay
 from edge.walk import ClipRecorder, FrameFeed, WalkController
 
-__all__ = ["read_secret", "CvFeed", "encode_jpeg", "build", "main"]
+__all__ = ["read_secret", "CvFeed", "VideoTap", "encode_jpeg", "build", "main"]
 
 SECRET_ENV = "UNCLE_HMAC_SECRET"
 DEFAULT_PRIOR = "<switch-shiny-hunt>"
@@ -45,6 +45,67 @@ def read_secret(env=os.environ) -> bytes:
     return str(value).encode("utf-8")
 
 
+RECORD_SIZE = (960, 540)
+RECORD_FPS = 30.0
+
+
+class VideoTap:
+    """Optional side recording of the frames the feed already reads.
+
+    Frames are downscaled and written to an mp4.  A failing writer disables the
+    tap (and is logged once); it must never stop the hunt.  ``writer_factory``
+    and ``resize`` are injectable so tests need no OpenCV.
+    """
+
+    def __init__(self, path, *, size=RECORD_SIZE, fps=RECORD_FPS,
+                 writer_factory=None, resize=None, log=print):
+        self.path = str(path)
+        self.size = tuple(size)
+        self.fps = float(fps)
+        self._factory = writer_factory
+        self._resize = resize
+        self._log = log
+        self._writer = None
+        self.frames = 0
+        self.failed = False
+
+    def _open(self):
+        if self._factory is not None:
+            return self._factory(self.path, self.fps, self.size)
+        import cv2
+
+        Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        return cv2.VideoWriter(
+            self.path, cv2.VideoWriter_fourcc(*"mp4v"), self.fps, self.size
+        )
+
+    def write(self, frame) -> None:
+        if self.failed:
+            return
+        try:
+            if self._writer is None:
+                self._writer = self._open()
+            if self._resize is not None:
+                small = self._resize(frame, self.size)
+            else:
+                import cv2
+
+                small = cv2.resize(frame, self.size, interpolation=cv2.INTER_AREA)
+            self._writer.write(small)
+            self.frames += 1
+        except Exception as exc:
+            self.failed = True
+            self._log(f"video tap: {exc}; recording stopped")
+
+    def close(self) -> None:
+        writer, self._writer = self._writer, None
+        if writer is not None:
+            try:
+                writer.release()
+            except Exception:
+                pass
+
+
 class CvFeed(FrameFeed):
     """A continuously captured HDMI feed with full and downsampled frames.
 
@@ -54,7 +115,8 @@ class CvFeed(FrameFeed):
     walker then times out rather than acting on stale video.
     """
 
-    def __init__(self, dev: int | None = None, *, log=print):
+    def __init__(self, dev: int | None = None, *, log=print, tap: "VideoTap | None" = None):
+        self._tap = tap
         self._dev = dev
         self._log = log
         self._lock = threading.Lock()
@@ -145,6 +207,8 @@ class CvFeed(FrameFeed):
                 cap.release()
             except Exception:
                 pass
+        if self._tap is not None:
+            self._tap.close()
 
     def _reader(self) -> None:
         from switchbot.capture.recorder import downsample
@@ -165,6 +229,9 @@ class CvFeed(FrameFeed):
             except Exception as exc:  # pragma: no cover - geometry mismatch
                 self._fail(f"downsample failed: {exc}")
                 return
+
+            if self._tap is not None:
+                self._tap.write(frame)
 
             with self._lock:
                 index = self._count
@@ -278,7 +345,8 @@ def build(args) -> LiveEdge:
     feed = None
     try:
         pad = SwitchController(source="hunt")
-        feed = CvFeed()
+        record = getattr(args, "record_video", None)
+        feed = CvFeed(tap=VideoTap(record) if record else None)
         feed.start()
 
         controller = WalkController(
@@ -338,6 +406,12 @@ def main(argv=None) -> int:
     parser.add_argument("--max-encounters", type=int, default=10)
     parser.add_argument("--max-hold-s", type=float, default=600.0)
     parser.add_argument("--log-dir", default="logs")
+    parser.add_argument(
+        "--record-video",
+        default=None,
+        metavar="PATH",
+        help="also save the HDMI feed (downscaled to 960x540) to this mp4",
+    )
     args = parser.parse_args(argv)
 
     if not args.url:

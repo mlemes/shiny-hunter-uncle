@@ -52,3 +52,57 @@ def test_capture_failure_stops_walk_and_neutralizes():
     with pytest.raises(RuntimeError, match="capture failed"):
         c.soft_reset()
     assert pad.neutrals == 1
+
+
+def test_video_tap_downscales_and_survives_writer_failure():
+    from edge.live import VideoTap
+
+    written = []
+
+    class W:
+        def write(self, f):
+            written.append(f)
+
+        def release(self):
+            written.append("closed")
+
+    seen = {}
+    tap = VideoTap(
+        "x.mp4",
+        writer_factory=lambda p, fps, size: seen.update(p=p, fps=fps, size=size) or W(),
+        resize=lambda frame, size: ("small", frame, size),
+    )
+    tap.write("f1")
+    tap.write("f2")
+    tap.close()
+    assert seen == {"p": "x.mp4", "fps": 30.0, "size": (960, 540)}
+    assert written == [("small", "f1", (960, 540)), ("small", "f2", (960, 540)), "closed"]
+    assert tap.frames == 2
+
+    logs = []
+
+    class Bad:
+        def write(self, f):
+            raise OSError("disk full")
+
+    bad = VideoTap("y.mp4", writer_factory=lambda *a: Bad(), resize=lambda f, s: f, log=logs.append)
+    bad.write("a")
+    bad.write("b")  # ignored after failure
+    assert bad.failed and len(logs) == 1
+
+
+def test_record_video_flag_parsed(monkeypatch):
+    import edge.live as live
+
+    captured = {}
+
+    def fake_build(args):
+        captured["rv"] = args.record_video
+        raise SystemExit(0)
+
+    monkeypatch.setattr(live, "build", fake_build)
+    try:
+        live.main(["--url", "http://x", "--record-video", "/tmp/a.mp4", "--log-dir", "/tmp/uncle-test-logs"])
+    except SystemExit:
+        pass
+    assert captured["rv"] == "/tmp/a.mp4"

@@ -12,4 +12,4 @@ Show real hardware, label anything replayed. Terminal left, Slack right, Switch 
 | 70-80 | In Slack, add the tada reaction; terminal shows `catch`, controller neutral, the uncle celebrates. | "Only a human reaction releases it." |
 | 80-85 | End card: repo, "10 live encounters, mean 32 s, never saves the game". | |
 
-Before shooting: a replay needs a saved shiny arceus clip pushed through `/encounter` (not done yet, see STATUS.md open items); the live hunt segment is real.
+Shot 2026-11-24 (`videos/shiny-uncle-demo.mp4`, 80 s, gitignored): live part is the real HDMI feed of a 4-encounter hunt (`python -m edge.live --max-encounters 4 --record-video feed.mp4`, sped up 3x) plus real Sprite SQLite rows. The shiny part is a labelled REPLAY: the saved bdsp_arceus shiny clip (390 frames) sent through the real `Relay` and signed `/encounter` path with `SPARKLE_WINDOW=240:389` (reset to `0:120` afterwards): alarm 0.796, Slack alert, 142 s on hold, white_check_mark reaction in Slack web, `catch`. No phone shot (title card instead). The hold state was reset to `hunting` on the Sprite afterwards.

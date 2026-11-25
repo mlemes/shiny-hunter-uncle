@@ -29,6 +29,8 @@ UNCLE_HMAC_SECRET=... UNCLE_URL=https://<sprite>.sprites.app \
   <prior-project>/.venv/bin/python -m edge.live --max-encounters 10 --log-dir logs
 ```
 
+Add `--record-video PATH` to also save the HDMI feed (960x540 mp4) while hunting.
+
 Tests: `uv run pytest -q` (no hardware, no network; fakes for pad, capture, gateway and Slack).
 
 ## What was measured (real run, 10 encounters)

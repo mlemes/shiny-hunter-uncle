@@ -32,6 +32,7 @@ RING_SIZE = 600
 DOWN_FACTOR = 4
 CAPTURE_W, CAPTURE_H = 1280, 720
 WARMUP_FRAMES = 5
+SETTLE_FRAMES = 30
 
 
 def read_secret(env=os.environ) -> bytes:
@@ -123,6 +124,11 @@ class CvFeed(FrameFeed):
         thread = threading.Thread(target=self._reader, name="cv-feed", daemon=True)
         self._thread = thread
         thread.start()
+        # Exposure settles over the first frames; a flash detector must not
+        # see that as a battle.  Wait for a second of video before returning.
+        deadline = time.monotonic() + 5.0
+        while self.count() < SETTLE_FRAMES and time.monotonic() < deadline:
+            time.sleep(0.02)
 
     def stop(self) -> None:
         self._stop.set()
@@ -189,6 +195,58 @@ class LiveEdge:
     feed: CvFeed
 
 
+class _Logged:
+    """Delegate that prints the traceback of a failing call before re-raising.
+
+    The relay swallows controller/recorder errors (it must never reset after a
+    failure), so without this a stuck hunt looks silent.
+    """
+
+    def __init__(self, inner, name: str):
+        self._inner = inner
+        self._name = name
+
+    def __getattr__(self, attr):
+        return getattr(self._inner, attr)
+
+    def __call__(self, *args, **kwargs):  # pragma: no cover - thin wrapper
+        raise TypeError("use the named method")
+
+    def _wrap(self, *args, **kwargs):
+        import traceback
+
+        try:
+            result = getattr(self._inner, self._name)(*args, **kwargs)
+            _save_samples(result)
+            return result
+        except Exception:
+            print(f"live: {self._name} failed", flush=True)
+            traceback.print_exc()
+            raise
+
+
+CLIP_DIR: Path | None = None
+
+
+def _save_samples(bundle) -> None:
+    """Keep a few frames of each recorded encounter for the demo/debugging."""
+    frames = getattr(bundle, "frames", None)
+    if CLIP_DIR is None or not frames:
+        return
+    try:
+        CLIP_DIR.mkdir(parents=True, exist_ok=True)
+        for k in (0, 40, 80, 120, len(frames) - 1):
+            if 0 <= k < len(frames):
+                (CLIP_DIR / f"{bundle.encounter_id}_{k:03d}.jpg").write_bytes(frames[k])
+    except OSError:
+        pass
+
+
+def _install_logged(obj: _Logged) -> _Logged:
+    setattr(obj, obj._name, obj._wrap)
+    return obj
+
+
 def _prior_path() -> str:
     return os.environ.get("SHINY_PRIOR", DEFAULT_PRIOR)
 
@@ -236,8 +294,8 @@ def build(args) -> LiveEdge:
         )
         uploader = HttpUploader(url, timeout=120)
         relay = Relay(
-            controller,
-            recorder,
+            _install_logged(_Logged(controller, "soft_reset")),
+            _install_logged(_Logged(recorder, "record")),
             uploader,
             read_secret(),
             poll_interval=5,
@@ -281,6 +339,8 @@ def main(argv=None) -> int:
     if not args.url:
         parser.error("--url or UNCLE_URL is required")
 
+    global CLIP_DIR
+    CLIP_DIR = Path(args.log_dir) / "clips"
     log_path = Path(args.log_dir) / "hunt.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     log_handle = log_path.open("a", encoding="utf-8")

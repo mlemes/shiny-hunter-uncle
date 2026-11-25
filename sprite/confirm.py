@@ -88,6 +88,26 @@ def _parse_reply(content: object) -> Confirmation | None:
     return Confirmation(shiny=shiny, reason=reason)
 
 
+MAX_CONFIRM_FRAMES = 6
+
+
+def select_frames(frames: list[bytes], limit: int = MAX_CONFIRM_FRAMES) -> list[bytes]:
+    """At most ``limit`` evenly spaced frames from the second half of the clip.
+
+    A whole clip is 150-400 JPEGs: far too many images for one vision call (the
+    call failed and the confirmer failed toward alerting).  The first half of a
+    live encounter is often the battle transition, so sample the later half,
+    where the Pokemon is on screen.
+    """
+    frames = list(frames)
+    if len(frames) <= limit:
+        return frames
+    start = len(frames) // 2
+    span = len(frames) - 1 - start
+    picks = sorted({start + round(i * span / (limit - 1)) for i in range(limit)})
+    return [frames[i] for i in picks]
+
+
 class Confirmer:
     """Ask a vision model whether the alarm frames really contain a shiny."""
 
@@ -99,7 +119,7 @@ class Confirmer:
 
     def _body(self, frames: list[bytes]) -> dict:
         content: list[dict] = [{"type": "text", "text": self.prompt}]
-        for frame in frames:
+        for frame in select_frames(frames):
             content.append(
                 {"type": "image_url", "image_url": {"url": _data_url(frame)}}
             )

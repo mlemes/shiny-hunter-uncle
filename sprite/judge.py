@@ -6,6 +6,7 @@ adapter so this module imports without any external machine-learning package.
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass, field
 from typing import Callable, Protocol, runtime_checkable
 
@@ -83,11 +84,9 @@ class SwitchbotDetectorAdapter:
         """
 
         from sprite.sparkle import SparkleImpl
-        from sprite.sparkle_torch import make_score_fn
 
-        score_fn = make_score_fn(model_path, threads=threads)
         impl = SparkleImpl(
-            score_fn,
+            _LazyScore(model_path, threads),
             tau=tau,
             r=r,
             tau_relaxed=tau_relaxed,
@@ -95,6 +94,17 @@ class SwitchbotDetectorAdapter:
             window=window,
         )
         return cls(impl=impl)
+
+    def warm(self) -> None:
+        """Load the model now (call from a background thread at startup).
+
+        The service then listens before torch is imported, so a cold wake
+        answers health checks in about the boot time; the first encounter
+        only waits if it arrives before warming finishes.
+        """
+        warm = getattr(getattr(self.impl, "score_fn", None), "warm", None)
+        if callable(warm):
+            warm()
 
     def judge(self, evidence: Evidence) -> Verdict:
         if self.impl is None:
@@ -112,3 +122,24 @@ class SwitchbotDetectorAdapter:
             "SwitchbotDetectorAdapter impl must be callable or expose "
             "a judge(evidence) method"
         )
+
+
+class _LazyScore:
+    """Score function that loads the SparkleNet checkpoint on first use."""
+
+    def __init__(self, model_path, threads: int | None):
+        self.model_path = model_path
+        self.threads = threads
+        self._fn: Callable | None = None
+        self._lock = threading.Lock()
+
+    def warm(self) -> Callable:
+        with self._lock:
+            if self._fn is None:
+                from sprite.sparkle_torch import make_score_fn
+
+                self._fn = make_score_fn(self.model_path, threads=self.threads)
+            return self._fn
+
+    def __call__(self, frames):
+        return (self._fn or self.warm())(frames)

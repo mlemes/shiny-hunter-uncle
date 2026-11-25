@@ -152,3 +152,27 @@ def test_from_checkpoint_wires_the_lazy_impl(monkeypatch):
     assert seen == {"path": "model.pt", "threads": 2}
     assert result.alarm is True
     assert result.score == pytest.approx(0.9)
+
+
+def test_from_checkpoint_defers_model_load_until_warm_or_judge(monkeypatch):
+    import sprite.sparkle_torch as sparkle_torch
+
+    loads = []
+
+    def fake_make_score_fn(path, *, threads=None):
+        loads.append(path)
+        return lambda frames: [0.9 for _ in frames]
+
+    monkeypatch.setattr(sparkle_torch, "make_score_fn", fake_make_score_fn)
+
+    adapter = SwitchbotDetectorAdapter.from_checkpoint("model.pt")
+    assert loads == []  # cold boot can listen before torch is imported
+
+    adapter.warm()
+    adapter.warm()
+    adapter.judge(Evidence(frames=[b"f"] * 12, audio_wav=WAV))
+    assert loads == ["model.pt"]  # loaded exactly once
+
+
+def test_warm_without_checkpoint_is_a_no_op():
+    SwitchbotDetectorAdapter().warm()

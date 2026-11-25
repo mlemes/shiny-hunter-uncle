@@ -275,6 +275,7 @@ def main() -> None:
         detector = SwitchbotDetectorAdapter.from_checkpoint(
             sparkle_model, window=window
         )
+        threading.Thread(target=detector.warm, name="sparkle-warm", daemon=True).start()
     else:
         detector = SwitchbotDetectorAdapter()
     confirmer = Confirmer(gateway, openrouter_connection, model)

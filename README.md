@@ -33,6 +33,22 @@ Add `--record-video PATH` to also save the HDMI feed (960x540 mp4) while hunting
 
 Tests: `uv run pytest -q` (no hardware, no network; fakes for pad, capture, gateway and Slack).
 
+## Prior work and what was built this week
+
+This entry stands on an earlier personal project of mine, `switch-shiny-hunt` (Oct to Nov 2026, private repo), which hunts shinies on the same hardware with everything running on the home PC. Reused from it, unchanged:
+
+- **SparkleNet**: the shiny-sparkle classifier (`sparkle_net.py`) and its trained checkpoint `sparkle_v3.pt` (trained on Arceus clips). The Sprite loads them through `SPARKLE_NET_DIR` and `SPARKLE_MODEL`.
+- **Hardware drivers**, imported by `edge/live.py`: the Pico serial pad (`switchbot.control.controller.SwitchController`), button sequences (`switchbot.control.steps`), capture-device lookup and downsampling (`switchbot.capture`), BDSP battle and menu cues (`switchbot.detectors.menu_cue`) and the flee macro (`switchbot.methods.menu_flee.flee_by_cue`).
+- **The Pico firmware**, the wiring, and the idea of a Gastly walk hunt (the old project already had one, run locally).
+
+Built during Hacksgiving week (Nov 23 to 29, 2026), everything in this repo:
+
+- **The Sprite side** (`sprite/`): the HTTP service, HMAC-checked encounters, the judge that combines SparkleNet with a vision confirm through the Sprites OpenRouter connector, the hunt state machine and SQLite store, the Slack alerts, file uploads and reaction release through the Sprites Slack connector, and the uncle.
+- **The edge relay** (`edge/relay.py`, `edge/walk.py`, `edge/live.py`): signed evidence bundles, hold/catch handling, a new walk controller and clip recorder for the relay (walk until a battle, record the intro, flee), sending only the sparkle window, and `--record-video`.
+- **Shared contract and tests** (`shared/`, `replay/`, `tests/`): bundle format, gateway client, replay rig, and the unit and end-to-end tests.
+
+Before this week the old project had no Sprite, no connectors, no Slack, no remote judge, no vision confirm in the hunt loop (Gemini only helped label its training data) and no uncle: it judged locally and showed results on a local dashboard.
+
 ## What was measured (real run, 10 encounters)
 
 Mean 32 s per encounter at the edge (flee + walk + record + judge); Sprite judge 3-7 s per clip. SparkleNet is trained on Arceus, so on Gastly it false-alarms (6 of 10); the vision confirm rejected all 6, so Slack stays quiet until something actually looks shiny. Details and open problems: `STATUS.md`. Design: `ARCHITECTURE.md`, `CONTRACT.md`.

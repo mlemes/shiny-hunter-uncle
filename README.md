@@ -36,7 +36,7 @@ Tests: `uv run pytest -q` (no hardware, no network; fakes for pad, capture, gate
 
 This entry stands on an earlier personal project of mine, `switch-shiny-hunt` (Sept to Nov 2026, private repo), which hunts shinies on the same hardware with everything running on the home PC. Reused from it, unchanged:
 
-- **SparkleNet**: the shiny-sparkle classifier (`sparkle_net.py`) and its trained checkpoint `sparkle_v3.pt` (trained on Arceus clips). The Sprite loads them through `SPARKLE_NET_DIR` and `SPARKLE_MODEL`.
+- **SparkleNet**: the shiny-sparkle classifier (`sparkle_net.py`) and its trained checkpoint `sparkle_v3.pt`. Training data: my own console recordings plus about 170 public shiny and normal encounter videos from YouTube (78 shiny, 92 normal), downloaded with yt-dlp for this personal project; the deployed checkpoint is tuned for Arceus. Neither the videos nor the weights are in this repo. The Sprite loads them through `SPARKLE_NET_DIR` and `SPARKLE_MODEL`.
 - **Hardware drivers**, imported by `edge/live.py`: the Pico serial pad (`switchbot.control.controller.SwitchController`), button sequences (`switchbot.control.steps`), capture-device lookup and downsampling (`switchbot.capture`), BDSP battle and menu cues (`switchbot.detectors.menu_cue`) and the flee macro (`switchbot.methods.menu_flee.flee_by_cue`).
 - **The Pico firmware**, the wiring, and the idea of a Gastly walk hunt (the old project already had one, run locally).
 

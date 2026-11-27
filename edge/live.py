@@ -6,7 +6,8 @@ machine with neither cv2 nor the prior ``switchbot`` project installed.
 
 Run the live hunt with::
 
-    cd 3-shiny-hunter-uncle && UNCLE_HMAC_SECRET=... UNCLE_URL=... <switch-shiny-hunt>/.venv/bin/python -m edge.live
+    SHINY_PRIOR=<switch-shiny-hunt checkout> UNCLE_HMAC_SECRET=... UNCLE_URL=... \
+        <switch-shiny-hunt>/.venv/bin/python -m edge.live
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from edge.walk import ClipRecorder, FrameFeed, WalkController
 __all__ = ["read_secret", "CvFeed", "VideoTap", "encode_jpeg", "build", "main"]
 
 SECRET_ENV = "UNCLE_HMAC_SECRET"
-DEFAULT_PRIOR = "<switch-shiny-hunt>"
+DEFAULT_PRIOR = ""  # set SHINY_PRIOR to a switch-shiny-hunt checkout
 TARGET = "bdsp_gastly"
 RING_SIZE = 600
 DOWN_FACTOR = 4
@@ -325,7 +326,9 @@ def _prior_path() -> str:
 def build(args) -> LiveEdge:
     """Wire the real pad, capture feed, walker, recorder, uploader and relay."""
     prior = _prior_path()
-    if prior and prior not in sys.path:
+    if not prior:
+        raise SystemExit("set SHINY_PRIOR to a switch-shiny-hunt checkout (hardware drivers)")
+    if prior not in sys.path:
         sys.path.insert(0, prior)
 
     from switchbot.control.controller import SwitchController

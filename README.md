@@ -24,9 +24,8 @@ Sprite (already deployed as service `uncle`, HMAC guarded): env `HMAC_SECRET`, `
 Edge (Switch on the BDSP overworld, nothing else using the Pico):
 
 ```
-cd 3-shiny-hunter-uncle
-UNCLE_HMAC_SECRET=... UNCLE_URL=https://<sprite>.sprites.app \
-  <prior-project>/.venv/bin/python -m edge.live --max-encounters 10 --log-dir logs
+SHINY_PRIOR=<switch-shiny-hunt checkout> UNCLE_HMAC_SECRET=... UNCLE_URL=https://<sprite>.sprites.app \
+  <switch-shiny-hunt>/.venv/bin/python -m edge.live --max-encounters 10 --log-dir logs
 ```
 
 Add `--record-video PATH` to also save the HDMI feed (960x540 mp4) while hunting.
@@ -35,7 +34,7 @@ Tests: `uv run pytest -q` (no hardware, no network; fakes for pad, capture, gate
 
 ## Prior work and what was built this week
 
-This entry stands on an earlier personal project of mine, `switch-shiny-hunt` (Oct to Nov 2026, private repo), which hunts shinies on the same hardware with everything running on the home PC. Reused from it, unchanged:
+This entry stands on an earlier personal project of mine, `switch-shiny-hunt` (Sept to Nov 2026, private repo), which hunts shinies on the same hardware with everything running on the home PC. Reused from it, unchanged:
 
 - **SparkleNet**: the shiny-sparkle classifier (`sparkle_net.py`) and its trained checkpoint `sparkle_v3.pt` (trained on Arceus clips). The Sprite loads them through `SPARKLE_NET_DIR` and `SPARKLE_MODEL`.
 - **Hardware drivers**, imported by `edge/live.py`: the Pico serial pad (`switchbot.control.controller.SwitchController`), button sequences (`switchbot.control.steps`), capture-device lookup and downsampling (`switchbot.capture`), BDSP battle and menu cues (`switchbot.detectors.menu_cue`) and the flee macro (`switchbot.methods.menu_flee.flee_by_cue`).
@@ -47,8 +46,18 @@ Built during Hacksgiving week (Nov 23 to 29, 2026), everything in this repo:
 - **The edge relay** (`edge/relay.py`, `edge/walk.py`, `edge/live.py`): signed evidence bundles, hold/catch handling, a new walk controller and clip recorder for the relay (walk until a battle, record the intro, flee), sending only the sparkle window, and `--record-video`.
 - **Shared contract and tests** (`shared/`, `replay/`, `tests/`): bundle format, gateway client, replay rig, and the unit and end-to-end tests.
 
-Before this week the old project had no Sprite, no connectors, no Slack, no remote judge, no vision confirm in the hunt loop (Gemini only helped label its training data) and no uncle: it judged locally and showed results on a local dashboard.
+Before this week the old project had no Sprite, no connectors, no Slack, no remote judge, no vision confirm in the hunt loop (Gemini only helped annotate and label its training videos) and no uncle: it judged locally and showed results on a local dashboard.
+
+**What this means for running it:** the old repo is private, so two parts are not runnable from this repo alone: the edge hardware loop (`edge/live.py` needs a `switch-shiny-hunt` checkout via `SHINY_PRIOR`) and the SparkleNet detector (`SPARKLE_NET_DIR`, `SPARKLE_MODEL`). Without SparkleNet the Sprite service still runs; its detector then never alarms. Everything else (Sprite service, judge, relay protocol, Slack flow, replay rig) runs and is tested here with fakes: `uv run pytest -q`.
+
 
 ## What was measured (real run, 10 encounters)
 
 Mean 32 s per encounter at the edge (flee + walk + record + judge); Sprite judge 3-7 s per clip. SparkleNet is trained on Arceus, so on Gastly it false-alarms (6 of 10); the vision confirm rejected all 6, so Slack stays quiet until something actually looks shiny. Details and open problems: `STATUS.md`. Design: `ARCHITECTURE.md`, `CONTRACT.md`.
+
+## Notes
+
+- **Single-player only.** The hunt walks in an offline single-player area of Pokemon Brilliant Diamond/Shining Pearl; it never plays online and never saves the game.
+- **Not affiliated** with Nintendo, The Pokemon Company or Game Freak. Pokemon and Nintendo Switch are trademarks of their owners. No game assets are included in this repo; the demo video shows short gameplay captured from my own console.
+- **AI assistance:** built with Claude Code and other coding models; commits carry co-author trailers.
+- License: MIT (see `LICENSE`).

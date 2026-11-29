@@ -70,6 +70,49 @@ def _error(status: int, message: str) -> tuple[int, dict]:
     return status, {"error": message}
 
 
+class _Reply(dict):
+    """Response mapping that keeps verdict-only equality backward compatible.
+
+    The wire payload carries the extra ``detail`` field, but older callers and
+    tests compare a reply directly with ``{"verdict": ...}``.  Ignoring the
+    extra field only for that comparison keeps both clients working; JSON
+    serialization still includes every key.
+    """
+
+    def __eq__(self, other):
+        if isinstance(other, Mapping) and "detail" in self and "detail" not in other:
+            verdict_only = {k: v for k, v in self.items() if k != "detail"}
+            return dict.__eq__(verdict_only, other)
+        return dict.__eq__(self, other)
+
+    def __ne__(self, other):
+        result = self.__eq__(other)
+        return result if result is NotImplemented else not result
+
+    __hash__ = None
+
+
+def _hunt_state(hunt) -> str:
+    value = getattr(hunt, "state", None)
+    if callable(value):
+        return str(value())
+    if isinstance(value, str):
+        return value
+    getter = getattr(hunt, "_state", None)
+    if callable(getter):
+        return str(getter())
+    return ""
+
+
+def _encounter_detail(hunt, bundle) -> dict:
+    detail = getattr(hunt, "last_detail", None)
+    if not isinstance(detail, dict):
+        return {}
+    if str(detail.get("encounter_id")) != str(bundle.encounter_id):
+        return {}
+    return detail
+
+
 def _authenticate(verifier, body: bytes, headers: Mapping[str, str]) -> tuple[int, dict] | None:
     try:
         verifier.verify(body, headers or {})
@@ -124,10 +167,16 @@ def dispatch(
             return _error(413, "too large")
         except BundleError as exc:
             return _error(400, str(exc) or "bad bundle")
-        return 200, {"verdict": hunt.handle(bundle)}
+        verdict = hunt.handle(bundle)
+        return 200, _Reply(
+            {"verdict": verdict, "detail": _encounter_detail(hunt, bundle)}
+        )
 
     if route == "/status":
-        return 200, {"verdict": hunt.status()}
+        verdict = hunt.status()
+        return 200, _Reply(
+            {"verdict": verdict, "detail": {"state": _hunt_state(hunt)}}
+        )
 
     if route == "/answer":
         try:

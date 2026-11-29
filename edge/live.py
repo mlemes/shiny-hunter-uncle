@@ -21,7 +21,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from edge.relay import HttpUploader, Relay
+from edge.relay import HttpUploader, Relay, format_log
 from edge.walk import ClipRecorder, FrameFeed, WalkController
 
 __all__ = [
@@ -43,6 +43,11 @@ DOWN_FACTOR = 4
 CAPTURE_W, CAPTURE_H = 1280, 720
 WARMUP_FRAMES = 5
 SETTLE_FRAMES = 30
+
+
+def _log_pc(message: str) -> None:
+    """Print one timestamped PC-side edge log line."""
+    print(format_log("PC", message), flush=True)
 
 
 def read_secret(env=os.environ) -> bytes:
@@ -329,8 +334,8 @@ class _Logged:
             result = getattr(self._inner, self._name)(*args, **kwargs)
             _save_samples(result)
             return result
-        except Exception:
-            print(f"live: {self._name} failed", flush=True)
+        except Exception as exc:
+            _log_pc(f"error: {self._name} failed: {exc}")
             traceback.print_exc()
             raise
 
@@ -391,7 +396,11 @@ def build(args) -> LiveEdge:
     try:
         pad = SwitchController(source="hunt")
         record = getattr(args, "record_video", None)
-        feed = CvFeed(dev, tap=VideoTap(record) if record else None)
+        feed = CvFeed(
+            dev,
+            log=_log_pc,
+            tap=VideoTap(record, log=_log_pc) if record else None,
+        )
         feed.start()
 
         controller = WalkController(
@@ -477,9 +486,15 @@ def main(argv=None) -> int:
 
     edge = None
     consecutive_holds = 0
+    limit = max(0, int(args.max_encounters))
     try:
         edge = build(args)
-        limit = max(0, int(args.max_encounters))
+        feed = getattr(edge, "feed", None)
+        dev = getattr(feed, "_dev", getattr(args, "video_dev", None))
+        _log_pc(
+            f"start: Sprite {args.url} capture=/dev/video{dev} "
+            f"max encounters={limit}"
+        )
         for n in range(1, limit + 1):
             started = time.monotonic()
             try:
@@ -490,6 +505,7 @@ def main(argv=None) -> int:
                 line = f"enc={n} verdict=error seconds={elapsed:.2f} cue_index={cue}"
                 print(line)
                 _append_line(log_handle, line)
+                _log_pc(f"error: {exc}")
                 print(f"enc={n} error: {exc}")
                 _append_line(log_handle, f"enc={n} error: {exc}")
                 break
@@ -499,6 +515,7 @@ def main(argv=None) -> int:
             line = f"enc={n} verdict={verdict} seconds={elapsed:.2f} cue_index={cue}"
             print(line)
             _append_line(log_handle, line)
+            _log_pc(f"encounter {n} total {elapsed:.1f} s -> {verdict}")
 
             if verdict == "hold":
                 consecutive_holds += 1

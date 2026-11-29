@@ -17,6 +17,8 @@ from typing import Callable, Protocol, Sequence, runtime_checkable
 
 import numpy as np
 
+from edge.relay import format_log
+
 __all__ = [
     "NoBattle",
     "FlashDetector",
@@ -144,6 +146,13 @@ class WalkController:
         self._walker: threading.Thread | None = None
         self._walker_error: BaseException | None = None
 
+    def _emit(self, message: str) -> None:
+        line = format_log("PC", message)
+        try:
+            self.log(line, flush=True)
+        except TypeError:
+            self.log(line)
+
     # ------------------------------------------------------------------
     # Walker thread
     # ------------------------------------------------------------------
@@ -171,7 +180,7 @@ class WalkController:
         try:
             self.pad.neutral()
         except Exception as exc:  # pragma: no cover - defensive cleanup
-            self.log(f"walk: pad.neutral failed: {exc}")
+            self._emit(f"error: pad.neutral failed: {exc}")
 
     # ------------------------------------------------------------------
     # Relay Controller protocol
@@ -181,6 +190,7 @@ class WalkController:
         if self.stuck:
             raise RuntimeError("controller is stuck")
 
+        self._emit("walking started")
         self.cue_index = None
         # The detector is reset for every walk so its first frame can never be
         # a flash left over from the previous encounter.
@@ -192,9 +202,14 @@ class WalkController:
                 def grab():
                     return self.feed.latest_full()
 
+                self._emit("fleeing current battle")
+                flee_started = self.clock()
                 if not self.flee(grab):
                     self.stuck = True
                     raise RuntimeError("flee failed")
+                self._emit(
+                    f"flee done in {max(0.0, self.clock() - flee_started):.1f} s"
+                )
         except BaseException:
             self._neutral()
             raise
@@ -216,9 +231,12 @@ class WalkController:
 
                 feed_error = getattr(self.feed, "error", None)
                 if feed_error:
+                    self._emit(f"error: capture failed: {feed_error}")
                     raise RuntimeError(f"capture failed: {feed_error}")
 
-                if self.clock() - start >= self.timeout_s:
+                elapsed = max(0.0, self.clock() - start)
+                if elapsed >= self.timeout_s:
+                    self._emit(f"no battle detected after {elapsed:.1f} s")
                     raise NoBattle("no battle detected")
 
                 available = int(self.feed.count())
@@ -235,6 +253,10 @@ class WalkController:
 
                 if detector.push(frame):
                     self.cue_index = current
+                    self._emit(
+                        f"battle detected after "
+                        f"{max(0.0, self.clock() - start):.1f} s"
+                    )
                     return
         finally:
             try:
@@ -260,6 +282,7 @@ class ClipRecorder:
         clock: Callable[[], float] = time.monotonic,
         wall: Callable[[], float] = time.time,
         run_id: str | None = None,
+        log: Callable[[str], None] = print,
     ):
         from shared.bundle import Bundle
 
@@ -275,6 +298,14 @@ class ClipRecorder:
         self.clock = clock
         self.wall = wall
         self.run_id = str(int(wall())) if run_id is None else str(run_id)
+        self.log = log
+
+    def _emit(self, message: str) -> None:
+        line = format_log("PC", message)
+        try:
+            self.log(line, flush=True)
+        except TypeError:
+            self.log(line)
 
     def record(self, seq: int):
         """Wait for and encode the encounter frames; return a :class:`Bundle`."""
@@ -283,6 +314,7 @@ class ClipRecorder:
             raise RuntimeError("no cue_index; nothing to record")
         cue = int(cue)
 
+        self._emit(f"recording {self.frames} frames from cue {cue}")
         start = self.clock()
         while int(self.feed.count()) < cue + self.frames:
             if self.clock() - start >= self.timeout_s:
@@ -311,4 +343,5 @@ class ClipRecorder:
             },
         )
         self.controller.cue_index = None
+        self._emit(f"recorded {len(encoded)} frames")
         return bundle

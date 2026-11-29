@@ -52,6 +52,7 @@ class Hunt:
         self.uncle = uncle
         self.slack = slack
         self.clock = clock
+        self.last_detail: dict | None = None
         if self.store.get_state(_STATE_KEY) is None:
             self._set_state(_HUNTING)
 
@@ -64,6 +65,11 @@ class Hunt:
 
     def _set_state(self, state: str) -> None:
         self.store.set_state(_STATE_KEY, state)
+
+    @property
+    def state(self) -> str:
+        """The current hunt state (``hunting``, ``alarm_held`` or ``caught``)."""
+        return self._state()
 
     def _alert_ts(self) -> str:
         value = self.store.get_state(_ALERT_TS_KEY, "")
@@ -293,21 +299,64 @@ class Hunt:
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
+    def _log_detail(self, detail: dict) -> None:
+        """Print one diagnostic line per handled encounter."""
+        reason = detail.get("confirm_reason")
+        if reason is None:
+            reason_text = "None"
+        else:
+            reason_text = " ".join(str(reason).splitlines())
+        line = (
+            f"encounter {detail['encounter_id']} frames={detail['frames']} "
+            f"alarm={detail['alarm']} score={detail['score']:.3f} "
+            f"confirmed={detail['confirmed']} confirm_reason={reason_text} "
+            f"judge_s={detail['judge_s']:.3f} state={detail['state']} "
+            f"verdict={detail['verdict']}"
+        )
+        try:
+            print(line, flush=True)
+        except TypeError:  # a test may replace print with a one-argument sink
+            print(line)
+
     def handle(self, bundle: Bundle) -> str:
         """Process an encounter bundle and return one of the verdict strings."""
+        started = time.monotonic()
+        detail = {
+            "encounter_id": str(bundle.encounter_id),
+            "frames": len(bundle.frames) if bundle.frames is not None else 0,
+            "alarm": False,
+            "score": 0.0,
+            "confirmed": None,
+            "confirm_reason": None,
+            "judge_s": 0.0,
+            "state": self._state(),
+            "verdict": "hold",
+        }
+
+        def finish(verdict: str) -> str:
+            detail["judge_s"] = max(0.0, float(time.monotonic() - started))
+            detail["state"] = self._state()
+            detail["verdict"] = str(verdict)
+            self.last_detail = dict(detail)
+            self._log_detail(detail)
+            return verdict
+
         state = self._state()
         if state == _CAUGHT:
             # Once a shiny is caught the hunt never resumes automatically.
-            return "catch"
+            return finish("catch")
 
         encounter_id = str(bundle.encounter_id)
         seen = self.store.seen(encounter_id)
+        if seen is not None:
+            detail["alarm"] = bool(seen.get("alarm", False))
+            detail["score"] = float(seen.get("score", 0.0) or 0.0)
 
         if state == _ALARM_HELD:
             # Idempotency only applies while hunting.  A repeat of this alarm
             # (or an older bundle) must never replay a stale "continue"; use
             # exactly the same reaction check as status().
-            return self._handle_held(bundle)
+            return finish(self._handle_held(bundle))
 
         if seen is not None:
             stored = seen.get("verdict")
@@ -315,14 +364,14 @@ class Hunt:
                 # A hold is only authoritative while the alarm is actually
                 # held.  An orphaned hold (crash between record and arm) is
                 # re-evaluated from the live state, never replayed blindly.
-                return self.status()
+                return finish(self.status())
             if stored in VERDICTS:
                 if stored == "catch":
                     self._set_state(_CAUGHT)
-                return str(stored)
+                return finish(str(stored))
             # Recorded but never completed (crash between insert and verdict):
             # do not double-count, and do not blind-reset.
-            return "hold"
+            return finish("hold")
 
         evidence = Evidence(
             frames=list(bundle.frames),
@@ -332,20 +381,26 @@ class Hunt:
         verdict = self.detector.judge(evidence)
         alarm = bool(getattr(verdict, "alarm", False))
         score = float(getattr(verdict, "score", 0.0) or 0.0)
+        detail["alarm"] = alarm
+        detail["score"] = score
 
         if not alarm:
             self._record_continue(bundle, alarm=False, score=score)
-            return "continue"
+            return finish("continue")
 
         confirmation = self.confirmer.confirm(list(bundle.frames))
-        if not bool(getattr(confirmation, "shiny", False)):
+        confirmed = bool(getattr(confirmation, "shiny", False))
+        reason = getattr(confirmation, "reason", None)
+        detail["confirmed"] = confirmed
+        detail["confirm_reason"] = None if reason is None else str(reason)
+        if not confirmed:
             # False alarm: logged as an alarm encounter, but the hunt goes on.
             self._record_continue(bundle, alarm=True, score=score)
-            return "continue"
+            return finish("continue")
 
         # Confirmed shiny: record and arm in one step before any Slack call.
         self._arm_alert(bundle, score=score)
-        return "hold"
+        return finish("hold")
 
     def _record_continue(self, bundle: Bundle, *, alarm: bool, score: float) -> None:
         """Record a non-holding encounter and mark it resolved."""

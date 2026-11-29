@@ -22,7 +22,7 @@ import urllib.request
 
 from shared.bundle import Bundle, encode, sign
 
-__all__ = ["Controller", "Recorder", "Uploader", "HttpUploader", "Relay"]
+__all__ = ["Controller", "Recorder", "Uploader", "HttpUploader", "Relay", "format_log"]
 
 # Cap on the amount of work spent on a single encounter when ``max_iterations``
 # is supplied.  Without this, a permanently unreachable Sprite would make a
@@ -30,6 +30,12 @@ __all__ = ["Controller", "Recorder", "Uploader", "HttpUploader", "Relay"]
 _MAX_WORK_PER_ENCOUNTER = 1000
 
 _VALID_VERDICTS = frozenset({"continue", "hold", "catch"})
+
+
+def format_log(who: str, message: str) -> str:
+    """Format one edge log line with a local ``HH:MM:SS`` timestamp."""
+    stamp = time.strftime("%H:%M:%S", time.localtime())
+    return f"{stamp} {str(who):<6} {message}"
 
 
 @runtime_checkable
@@ -130,6 +136,7 @@ class Relay:
         poll_interval: float = 5.0,
         sleep=time.sleep,
         max_hold_s: float | None = None,
+        log=print,
     ):
         self.controller = controller
         self.recorder = recorder
@@ -138,6 +145,7 @@ class Relay:
         self.poll_interval = poll_interval
         self.sleep = sleep
         self.max_hold_s = max_hold_s
+        self.log = log
 
         self._seq = 0
         self._pending_body: bytes | None = None
@@ -145,6 +153,88 @@ class Relay:
         self._reset_done = False
         self._caught = False
         self._last_verdict = "continue"
+        self.last_detail: dict = {}
+        self._hold_log_started: float | None = None
+
+    # ------------------------------------------------------------------
+    # Logging helpers (never affect relay safety decisions)
+    # ------------------------------------------------------------------
+    def _emit(self, who: str, message: str) -> None:
+        line = format_log(who, message)
+        try:
+            self.log(line, flush=True)
+        except TypeError:
+            # Callbacks such as ``list.append`` accept only the line.
+            self.log(line)
+
+    def _log_error(self, context: str, exc: BaseException) -> None:
+        self._emit("PC", f"error: {context}: {exc}")
+
+    @staticmethod
+    def _reply_detail(reply: object) -> dict:
+        if not isinstance(reply, dict):
+            return {}
+        detail = reply.get("detail")
+        return dict(detail) if isinstance(detail, dict) else {}
+
+    def _log_sprite_reply(self, reply: object, verdict: str) -> None:
+        detail = self._reply_detail(reply)
+        self.last_detail = detail
+
+        pieces = []
+        judge_s = detail.get("judge_s")
+        if isinstance(judge_s, (int, float)) and not isinstance(judge_s, bool):
+            pieces.append(f"judge_s={float(judge_s):.3f}")
+        else:
+            pieces.append("judge_s=?")
+
+        score = detail.get("score")
+        pieces.append(f"SparkleNet score={score}")
+
+        alarm = detail.get("alarm")
+        if isinstance(alarm, bool):
+            pieces.append(f"alarm={'yes' if alarm else 'no'}")
+        else:
+            pieces.append("alarm=?")
+
+        confirmed = detail.get("confirmed")
+        if confirmed is None:
+            pieces.append("vision=not run")
+        else:
+            pieces.append(
+                f"vision={'confirmed' if bool(confirmed) else 'rejected'}"
+            )
+            reason = detail.get("confirm_reason")
+            if reason is not None:
+                reason_text = " ".join(str(reason).splitlines())
+                pieces.append(f"confirm_reason={reason_text}")
+
+        pieces.append(f"verdict={verdict}")
+        state = detail.get("state")
+        if state is not None:
+            pieces.append(f"state={state}")
+        self._emit("SPRITE", "reply: " + " ".join(pieces))
+
+    def _log_upload(self, body: bytes) -> None:
+        size_mb = len(body) / 1_000_000.0
+        self._emit("PC", f"uploading {size_mb:.1f} MB signed clip")
+
+    def _log_hold_wait(self) -> None:
+        if self._hold_log_started is None:
+            self._hold_log_started = time.monotonic()
+        elapsed = max(0.0, time.monotonic() - self._hold_log_started)
+        self._emit(
+            "PC",
+            "waiting for a Slack reaction on the alert "
+            f"(elapsed {elapsed:.1f} s)",
+        )
+
+    def _log_hold_end(self, verdict: str) -> None:
+        if self._hold_log_started is None:
+            self._hold_log_started = time.monotonic()
+        elapsed = max(0.0, time.monotonic() - self._hold_log_started)
+        self._emit("PC", f"wait ended: {verdict} after {elapsed:.1f} s")
+        self._hold_log_started = None
 
     # ------------------------------------------------------------------
     # Protocol helpers
@@ -185,9 +275,9 @@ class Relay:
             return
         try:
             self.controller.soft_reset()
-        except Exception:
+        except Exception as exc:
             # Treat the failed reset as done for this sequence.
-            pass
+            self._log_error("soft reset failed", exc)
         self._reset_done = True
 
     def _record_pending(self) -> None:
@@ -203,21 +293,28 @@ class Relay:
 
     def _apply_verdict(self, verdict: str) -> str:
         """Update the persisted encounter state for a trusted verdict."""
+        was_held = self._pending_hold
         if verdict == "continue":
             self._last_verdict = "continue"
             self._pending_body = None
             self._pending_hold = False
             self._reset_done = False
+            if was_held:
+                self._log_hold_end("continue")
             return "continue"
         if verdict == "catch":
             self._last_verdict = "catch"
             self._caught = True
             self._pending_body = None
             self._pending_hold = False
+            if was_held:
+                self._log_hold_end("catch")
             return "catch"
         # Explicit, well-formed hold: keep the same bundle and poll /status.
         self._last_verdict = "hold"
         self._pending_hold = True
+        if not was_held and self._hold_log_started is None:
+            self._hold_log_started = time.monotonic()
         return "hold"
 
     def _resolve_pending_once(self) -> str:
@@ -233,10 +330,13 @@ class Relay:
 
         try:
             if self._pending_hold:
+                self._log_hold_wait()
                 status, reply = self._post("/status", b"")
             else:
+                self._log_upload(body)
                 status, reply = self._post("/encounter", body)
-        except Exception:
+        except Exception as exc:
+            self._log_error("request failed", exc)
             self._last_verdict = "hold"
             self._pending_hold = False
             return "hold"
@@ -245,10 +345,12 @@ class Relay:
         if verdict is None:
             # Timeout/non-200/unparseable/unknown: keep the same bundle and
             # retry /encounter next time.  Never reset.
+            self._emit("PC", f"untrusted Sprite reply (status={status})")
             self._last_verdict = "hold"
             self._pending_hold = False
             return "hold"
 
+        self._log_sprite_reply(reply, verdict)
         return self._apply_verdict(verdict)
 
     # ------------------------------------------------------------------
@@ -343,6 +445,10 @@ class Relay:
                 return "catch"
 
             if hold_timed_out():
+                if self._hold_log_started is not None:
+                    self._log_hold_end("timeout")
+                else:
+                    self._emit("PC", "wait timed out")
                 return "hold"
 
             if max_work is not None and work >= max_work:
@@ -356,14 +462,20 @@ class Relay:
             #    happens while it exists.
             if self._pending_body is not None:
                 if self._pending_hold:
+                    self._log_hold_wait()
                     do_sleep()
                     if hold_timed_out():
+                        if self._hold_log_started is not None:
+                            self._log_hold_end("timeout")
+                        else:
+                            self._emit("PC", "wait timed out")
                         return "hold"
                     try:
                         status, reply = self._post("/status", b"")
-                    except Exception:
+                    except Exception as exc:
                         # An untrustworthy status poll falls back to re-sending
                         # the same bundle, never to a reset.
+                        self._log_error("status poll failed", exc)
                         self._last_verdict = "hold"
                         start_hold()
                         do_sleep()
@@ -372,12 +484,14 @@ class Relay:
 
                     verdict = self._reply_verdict(status, reply)
                     if verdict is None:
+                        self._emit("PC", f"untrusted Sprite reply (status={status})")
                         self._last_verdict = "hold"
                         start_hold()
                         do_sleep()
                         self._pending_hold = False
                         continue
 
+                    self._log_sprite_reply(reply, verdict)
                     result = self._apply_verdict(verdict)
                     if result == "continue":
                         clear_hold()
@@ -389,9 +503,11 @@ class Relay:
                     continue
 
                 # Unresolved timeout/bad reply: re-send the exact same bundle.
+                self._log_upload(self._pending_body)
                 try:
                     status, reply = self._post("/encounter", self._pending_body)
-                except Exception:
+                except Exception as exc:
+                    self._log_error("encounter upload failed", exc)
                     self._last_verdict = "hold"
                     start_hold()
                     do_sleep()
@@ -399,11 +515,13 @@ class Relay:
 
                 verdict = self._reply_verdict(status, reply)
                 if verdict is None:
+                    self._emit("PC", f"untrusted Sprite reply (status={status})")
                     self._last_verdict = "hold"
                     start_hold()
                     do_sleep()
                     continue
 
+                self._log_sprite_reply(reply, verdict)
                 result = self._apply_verdict(verdict)
                 if result == "continue":
                     clear_hold()
@@ -430,9 +548,10 @@ class Relay:
             # 4. Record the encounter (retried without another soft reset).
             try:
                 self._record_pending()
-            except Exception:
+            except Exception as exc:
                 # ``_reset_done`` stays True, so the next attempt records this
                 # same sequence without resetting again.
+                self._log_error("recording failed", exc)
                 self._last_verdict = "hold"
                 start_hold()
                 do_sleep()

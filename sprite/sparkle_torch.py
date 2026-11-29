@@ -18,7 +18,12 @@ __all__ = ["make_score_fn"]
 
 def _load_sparkle_net() -> Any:
     sparkle_net_dir = os.environ.get("SPARKLE_NET_DIR")
-    if sparkle_net_dir:
+    if not sparkle_net_dir:
+        sparkle_net_dir = str(
+            Path(__file__).resolve().parents[1]
+            / "vendor" / "switch-shiny-hunt" / "switchbot" / "detectors" / "sparkle"
+        )
+    if sparkle_net_dir not in sys.path:
         sys.path.insert(0, sparkle_net_dir)
     import sparkle_net  # type: ignore[import-not-found]
 

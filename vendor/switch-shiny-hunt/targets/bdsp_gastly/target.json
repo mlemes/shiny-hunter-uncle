@@ -1,0 +1,14 @@
+{
+  "game": "bdsp",
+  "pokemon": "gastly",
+  "record_s": 6.0,
+  "cue_expected": 0,
+  "cue_tolerance": 0,
+  "t": 0,
+  "offset": 0,
+  "sparkle_frames": [
+    0,
+    120
+  ],
+  "method": "walk"
+}

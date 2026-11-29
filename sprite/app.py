@@ -12,6 +12,7 @@ import os
 import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any, Mapping
 
 from shared.bundle import (
@@ -24,6 +25,7 @@ from shared.bundle import (
 )
 from shared.gateway import DEFAULT_BASE_URL, GatewayClient, UrllibTransport
 from sprite.confirm import Confirmer
+from sprite.demo import Demo
 from sprite.hunt import Hunt
 from sprite.judge import SwitchbotDetectorAdapter
 from sprite.slack import SlackClient
@@ -87,6 +89,7 @@ def dispatch(
     body: bytes,
     hunt,
     verifier,
+    demo=None,
 ) -> tuple[int, dict]:
     """Route one request.
 
@@ -99,6 +102,13 @@ def dispatch(
 
     if route == "/healthz" and verb == "GET":
         return 200, {"ok": True}
+
+    if route == "/demo":
+        if verb != "POST":
+            return _error(404, "not found")
+        if demo is None:
+            return _error(503, "demo not configured")
+        return demo.run()
 
     if route not in _POST_ROUTES or verb != "POST":
         return _error(404, "not found")
@@ -135,8 +145,8 @@ def dispatch(
     return 200, {"text": hunt.digest()}
 
 
-def make_handler(hunt, verifier):
-    """Build a request-handler class wired to ``hunt`` and ``verifier``."""
+def make_handler(hunt, verifier, demo=None):
+    """Build a request-handler class wired to ``hunt``, ``verifier`` and demo."""
     lock = threading.Lock()
 
     class HuntHandler(BaseHTTPRequestHandler):
@@ -148,7 +158,8 @@ def make_handler(hunt, verifier):
         def _content_length(self, method: str = "POST") -> int:
             raw = self.headers.get("Content-Length") if self.headers else None
             if raw is None:
-                if method in ("GET", "HEAD"):
+                if method in ("GET", "HEAD") or _normalise_path(self.path) == "/demo":
+                    # The demo body is ignored, so a lengthless POST is fine.
                     return 0
                 raise _RequestError(400, "missing content-length")
             try:
@@ -197,7 +208,7 @@ def make_handler(hunt, verifier):
             try:
                 with lock:
                     status, obj = dispatch(
-                        method, self.path, headers, body, hunt, verifier
+                        method, self.path, headers, body, hunt, verifier, demo
                     )
             except Exception:
                 status, obj = _error(500, "internal error")
@@ -226,9 +237,11 @@ def make_handler(hunt, verifier):
     return HuntHandler
 
 
-def serve(host: str, port: int, hunt, verifier) -> None:
+def serve(host: str, port: int, hunt, verifier, demo=None) -> None:
     """Serve the hunt API forever on ``host:port``."""
-    server = ThreadingHTTPServer((host, int(port)), make_handler(hunt, verifier))
+    server = ThreadingHTTPServer(
+        (host, int(port)), make_handler(hunt, verifier, demo)
+    )
     try:
         server.serve_forever()
     finally:
@@ -240,6 +253,14 @@ def _env(name: str, default: str | None = None) -> str | None:
     if value is None:
         return default
     return value
+
+
+def _parse_window(raw: str, name: str) -> tuple[int, int]:
+    lo, hi = raw.replace(":", ",").split(",")
+    window = (int(lo), int(hi))
+    if window[0] < 0 or window[0] > window[1]:
+        raise SystemExit(f"{name} must be lo:hi with 0 <= lo <= hi")
+    return window
 
 
 def main() -> None:
@@ -266,12 +287,7 @@ def main() -> None:
     sparkle_model = _env("SPARKLE_MODEL", "") or ""
     if sparkle_model:
         window_raw = _env("SPARKLE_WINDOW", "") or ""
-        window = None
-        if window_raw:
-            lo, hi = window_raw.replace(":", ",").split(",")
-            window = (int(lo), int(hi))
-            if window[0] < 0 or window[0] > window[1]:
-                raise SystemExit("SPARKLE_WINDOW must be lo:hi with 0 <= lo <= hi")
+        window = _parse_window(window_raw, "SPARKLE_WINDOW") if window_raw else None
         detector = SwitchbotDetectorAdapter.from_checkpoint(
             sparkle_model, window=window
         )
@@ -282,11 +298,29 @@ def main() -> None:
     uncle = Uncle(gateway, openrouter_connection, model)
     slack = SlackClient(gateway, slack_connection, slack_channel)
 
+    demo = None
+    clip_dir = _env("DEMO_CLIP_DIR", "") or ""
+    if clip_dir:
+        frames = [
+            path.read_bytes()
+            for path in sorted(Path(clip_dir).glob("*.jpg"))
+            if path.is_file()
+        ]
+        demo_window_raw = _env("DEMO_WINDOW", "240:389") or "240:389"
+        demo_window = _parse_window(demo_window_raw, "DEMO_WINDOW")
+        demo_detector = SwitchbotDetectorAdapter.from_checkpoint(
+            sparkle_model, window=demo_window
+        )
+        threading.Thread(
+            target=demo_detector.warm, name="demo-warm", daemon=True
+        ).start()
+        demo = Demo(demo_detector, confirmer, uncle, slack, store, frames)
+
     hunt = Hunt(store, detector, confirmer, uncle, slack)
     verifier = Verifier(secret.encode("utf-8"))
 
     try:
-        serve("0.0.0.0", port, hunt, verifier)
+        serve("0.0.0.0", port, hunt, verifier, demo)
     except KeyboardInterrupt:
         pass
     finally:

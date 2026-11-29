@@ -1,0 +1,14 @@
+action,input,x,y,hold,wait
+# Flee a wild battle (BDSP menu: Battle, Pokemon, Bag, Run; the cursor starts on Battle): B x3 clears any text box
+# (B does nothing in the battle menu), a settle wait, DOWN x3, then A on Run. Screen-free: timings only.
+tap,B,,,0.15,0.5
+tap,B,,,0.15,0.5
+tap,B,,,0.15,0.5
+sleep,,,,,6.0
+dpad,DOWN,,,0.2,0.6
+dpad,DOWN,,,0.2,0.6
+dpad,DOWN,,,0.2,0.6
+sleep,,,,,0.5
+tap,A,,,0.15,0.5
+# Wait for the text box and the fade back to the overworld.
+sleep,,,,,5.0

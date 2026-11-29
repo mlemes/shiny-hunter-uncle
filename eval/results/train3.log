@@ -1,0 +1,4 @@
+train clips from split: 272
+train clips total: 275 frames 90964
+epoch 1/1 train_loss 0.0036 val_loss 0.0204 recall 1.0 false_alarm_clips 3/22 (val 32 clips)
+black draws: {'black_gastly_v5_20261128_164649_04.npy.zst': 1, 'black_gastly_v5_20261128_164619_03.npy.zst': 1} of 200 windows

@@ -1,8 +1,33 @@
 # Shiny Hunter Uncle
 
-Your Switch keeps resetting at home. A grumpy uncle on a Fly Sprite judges every encounter, posts to the family Slack when a shiny shows up, and **will not let the hunt continue until a human reacts to the alert**.
+Your Switch keeps resetting at home. A grumpy uncle on a Fly Sprite judges every encounter, posts to Slack when a shiny shows up, and waits for a human reaction before the hunt continues.
 
-Built for the Fly.io Hacksgiving (Weird Uncle Award). The hardware is real: a Pico 2 W pretending to be a HORIPAD, an HDMI capture dongle, a Switch running Pokemon Brilliant Diamond (Old Chateau, Gastly).
+Built for the Fly.io Hacksgiving 2026 Weird Uncle Award. The hardware is real: a Pico 2 W, HDMI capture, and a Switch running Pokemon Brilliant Diamond in the Old Chateau.
+
+## Replicate and audit
+
+**This repo contains everything needed to replicate and audit the submission.** Follow [REPLICATE.md](REPLICATE.md) for commands and hardware steps.
+
+| Folder | What is here | How to use it |
+|---|---|---|
+| `edge/`, `sprite/`, `shared/` | Edge relay, Sprite service, judge, connectors, and protocol | Run tests or start the service and edge; see REPLICATE.md |
+| `vendor/switch-shiny-hunt/` | Vendored edge drivers, BDSP config and targets, Pico firmware, and `sparkle_net.py` | Used by default by the edge and SparkleNet; no prior checkout needed |
+| `models/` | Deployed SparkleNet v4 checkpoint and metadata | Loaded by the Sprite with `SPARKLE_MODEL` |
+| `replay/clips/`, `replay/` | Five colour-corrected console clips and an offline replay rig | Replay known shiny and normal encounters; the demo uses the shiny Arceus clip |
+| `eval/` | v3/v4 comparisons, per-frame analysis, trigger-frame dumps, recording, fine-tuning and evaluation scripts; result logs and JSON | Reproduce recorded comparisons; scripts using the old training/test data need `SHINY_DATA_DIR` |
+| `tests/` | Unit and end-to-end tests with fakes | `uv run pytest -q` (no hardware or network) |
+
+Not included: HMAC, Slack, and OpenRouter secrets. They live in Sprites connectors or deployment configuration. SparkleNet's training data, including about 170 YouTube-derived clips, is not redistributable. The rest of the private `switch-shiny-hunt` project, including its training pipeline and dashboards, is not part of this submission.
+
+## Try it in 10 seconds
+
+This replays the stored shiny Arceus clip through the deployed SparkleNet judge and vision confirm, then posts a `DEMO ...` message to Slack. It never touches the live hunt.
+
+```sh
+curl -X POST https://shiny-uncle-spike-b3xej.sprites.app/demo
+```
+
+The JSON response contains `demo`, `alarm`, `score`, `confirmed`, `uncle_line`, and `slack_posted`. The endpoint allows one run every 10 minutes for everyone. A limited request returns HTTP 429 with `retry_after_s`. Verified 2026-11-28: score 0.96, confirmed, and posted in 11 seconds. The code is in `sprite/demo.py`.
 
 ## How it works
 
@@ -13,51 +38,31 @@ Switch --HDMI--> capture dongle --> edge (home PC) --HMAC-signed POST /encounter
                                                                                      '--> Slack (Sprites gateway) + SQLite stats
 ```
 
-- **Edge** (`edge/`): `relay.py` is the safety loop (never resets after anything but an explicit `continue`), `walk.py` walks until the battle flash and records the intro clip, `live.py` is the hardware glue (serial pad, V4L2 capture ring).
-- **Sprite** (`sprite/`): `app.py` HTTP service, `hunt.py` state machine (alarm -> hold until a Slack reaction), `sparkle*.py` the detector, `confirm.py` the vision check (6 frames), `uncle.py` the persona, `slack.py` the connector client. All external calls go through the Sprites gateway (`shared/gateway.py`); the Sprite never holds a Slack or OpenRouter key.
-- **Safety**: the encounter is only cleared by a signed `continue`; network errors, bad replies and timeouts all mean "hold" and re-ask the same encounter. `hold` and `catch` stop the walk, and the controller is left neutral. The edge never presses a button that can save the game.
+- **Edge** (`edge/`): `relay.py` is the safety loop. It never resets after anything but an explicit `continue`. `walk.py` walks until the battle flash and records the intro clip. `live.py` connects the serial pad and V4L2 capture ring.
+- **Sprite** (`sprite/`): `app.py` serves HTTP. `hunt.py` holds on an alarm until a Slack reaction. `sparkle*.py` detects sparkles. `confirm.py` checks six frames. `uncle.py` writes commentary. `slack.py` calls the connector client. External calls go through `shared/gateway.py`.
+- **Safety**: Only a signed `continue` clears an encounter. Network errors, bad replies, and timeouts mean hold and retry. `hold` and `catch` stop the walk. The edge never presses a button that can save the game.
 
 ## Run it
 
-Sprite (already deployed as service `uncle`, HMAC guarded): env `HMAC_SECRET`, `SLACK_CONNECTION_ID`, `OPENROUTER_CONNECTION_ID`, `SLACK_CHANNEL`, `SPARKLE_MODEL`, `SPARKLE_WINDOW=0:120` (Gastly), `DB_PATH`.
+For local Sprite setup, replay, and hardware instructions, see [REPLICATE.md](REPLICATE.md). The service needs `HMAC_SECRET`; it accepts optional `PORT` (8080), `GATEWAY_BASE_URL`, `SLACK_CONNECTION_ID`, `OPENROUTER_CONNECTION_ID`, `SLACK_CHANNEL`, `OPENROUTER_MODEL` (`google/gemini-3.5-flash-lite`), `SPARKLE_MODEL`, `SPARKLE_WINDOW`, `DB_PATH` (`hunt.sqlite`), `DEMO_CLIP_DIR`, and `DEMO_WINDOW` (default `240:389`). Connector IDs and credentials belong in deployment configuration, not this repository.
 
-Edge (Switch on the BDSP overworld, nothing else using the Pico):
-
-```
-SHINY_PRIOR=<switch-shiny-hunt checkout> UNCLE_HMAC_SECRET=... UNCLE_URL=https://<sprite>.sprites.app \
-  <switch-shiny-hunt>/.venv/bin/python -m edge.live --max-encounters 10 --log-dir logs
-```
-
-Add `--record-video PATH` to also save the HDMI feed (960x540 mp4) while hunting.
-
-Tests: `uv run pytest -q` (no hardware, no network; fakes for pad, capture, gateway and Slack).
+For a live edge, set `UNCLE_HMAC_SECRET` and `UNCLE_URL`. `SHINY_PRIOR` is optional; its default is `vendor/switch-shiny-hunt`. `SPARKLE_NET_DIR` is also an optional override; the default is the vendored code. See REPLICATE.md for the full command.
 
 ## Prior work and what was built this week
 
-This entry stands on an earlier personal project of mine, `switch-shiny-hunt` (Sept to Nov 2026, private repo), which hunts shinies on the same hardware with everything running on the home PC. Reused from it, unchanged:
+This entry reuses parts of my earlier private project, `switch-shiny-hunt` (Sept to Nov 2026). The unchanged pieces needed by the edge are now vendored under `vendor/switch-shiny-hunt/`, from commit `5ac125d`: the Pico controller driver, button steps, capture lookup, BDSP menu cues, flee macro, `games/bdsp.json`, targets, Pico CircuitPython firmware (`boot.py`, `code.py`), and SparkleNet code (`sparkle_net.py`). `SHINY_PRIOR` and `SPARKLE_NET_DIR` can override the vendored defaults.
 
-- **SparkleNet**: the shiny-sparkle classifier (`sparkle_net.py`) and its trained checkpoint `sparkle_v3.pt`. Training data: my own console recordings plus about 170 public shiny and normal encounter videos from YouTube (78 shiny, 92 normal), downloaded with yt-dlp for this personal project; the deployed checkpoint is tuned for Arceus. Neither the videos nor the weights are in this repo. The Sprite loads them through `SPARKLE_NET_DIR` and `SPARKLE_MODEL`.
-- **Hardware drivers**, imported by `edge/live.py`: the Pico serial pad (`switchbot.control.controller.SwitchController`), button sequences (`switchbot.control.steps`), capture-device lookup and downsampling (`switchbot.capture`), BDSP battle and menu cues (`switchbot.detectors.menu_cue`) and the flee macro (`switchbot.methods.menu_flee.flee_by_cue`).
-- **The Pico firmware**, the wiring, and the idea of a Gastly walk hunt (the old project already had one, run locally).
+`models/sparkle_v4.pt` and its JSON metadata are included. The model was trained 2026-11-16, before Hacksgiving week. It replaced v3 on 2026-11-28. The five colour-corrected clips in `replay/clips/` are from my console: one shiny Arceus, two normal Arceus, and two normal Gastly.
 
-Built during Hacksgiving week (Nov 23 to 29, 2026), everything in this repo:
+Built during Hacksgiving week (Nov 23 to 29, 2026): the Sprite HTTP service, signed evidence bundles, vision confirmation, hold/catch relay, encounter walking and clip recording, Slack alerts and reaction release, SQLite stats, replay rig, and tests. The previous project ran locally and had no Sprite, connectors, Slack alerts, remote judge, or uncle.
 
-- **The Sprite side** (`sprite/`): the HTTP service, HMAC-checked encounters, the judge that combines SparkleNet with a vision confirm through the Sprites OpenRouter connector, the hunt state machine and SQLite store, the Slack alerts, file uploads and reaction release through the Sprites Slack connector, and the uncle.
-- **The edge relay** (`edge/relay.py`, `edge/walk.py`, `edge/live.py`): signed evidence bundles, hold/catch handling, a new walk controller and clip recorder for the relay (walk until a battle, record the intro, flee), sending only the sparkle window, and `--record-video`.
-- **Shared contract and tests** (`shared/`, `replay/`, `tests/`): bundle format, gateway client, replay rig, and the unit and end-to-end tests.
+## What was measured
 
-Before this week the old project had no Sprite, no connectors, no Slack, no remote judge, no vision confirm in the hunt loop (Gemini only helped annotate and label its training videos) and no uncle: it judged locally and showed results on a local dashboard.
-
-**What this means for running it:** the old repo is private, so two parts are not runnable from this repo alone: the edge hardware loop (`edge/live.py` needs a `switch-shiny-hunt` checkout via `SHINY_PRIOR`) and the SparkleNet detector (`SPARKLE_NET_DIR`, `SPARKLE_MODEL`). Without SparkleNet the Sprite service still runs; its detector then never alarms. Everything else (Sprite service, judge, relay protocol, Slack flow, replay rig) runs and is tested here with fakes: `uv run pytest -q`.
-
-
-## What was measured (real run, 10 encounters)
-
-Mean 32 s per encounter at the edge (flee + walk + record + judge); Sprite judge 3-7 s per clip. SparkleNet is trained on Arceus, so on Gastly it false-alarms (6 of 10); the vision confirm rejected all 6, so Slack stays quiet until something actually looks shiny. Details and open problems: `STATUS.md`. Design: `ARCHITECTURE.md`, `CONTRACT.md`.
+In the unsealed evaluation, Sprite rule v3 caught 11/11 shinies and raised 49/49 false alarms on 15 local clips and the old test split (11 shiny, 49 normal). Rule v4 caught 10/11 and raised 6/49 false alarms. Gastly false alarms came from the black battle-transition screen (about frames 18–57), not Gastly; vision confirmation rejected them. Fine-tunes v5 did not beat v4. A guarded re-estimation is planned but not done. See [STATUS.md](STATUS.md) and the `eval/results/` artifacts.
 
 ## Notes
 
-- **Single-player only.** The hunt walks in an offline single-player area of Pokemon Brilliant Diamond/Shining Pearl; it never plays online and never saves the game.
-- **Not affiliated** with Nintendo, The Pokemon Company or Game Freak. Pokemon and Nintendo Switch are trademarks of their owners. No game assets are included in this repo; the demo video shows short gameplay captured from my own console.
+- **Single-player only.** The hunt walks in an offline single-player area of Pokemon Brilliant Diamond/Shining Pearl. It never plays online and never saves the game.
+- **Not affiliated** with Nintendo, The Pokemon Company, or Game Freak. Pokemon and Nintendo Switch are trademarks of their owners. The replay clips are short gameplay captures from my console.
 - **AI assistance:** built with Claude Code and other coding models; commits carry co-author trailers.
 - License: MIT (see `LICENSE`).

@@ -1,0 +1,63 @@
+{
+  "game": "bdsp",
+  "buttons": [
+    [
+      "battle",
+      445
+    ],
+    [
+      "pokemon",
+      525
+    ],
+    [
+      "bag",
+      603
+    ],
+    [
+      "run",
+      680
+    ]
+  ],
+  "x_range": [
+    1010,
+    1032
+  ],
+  "half_height": 38,
+  "battle_start": {
+    "rois": [
+      [
+        1010,
+        405,
+        1270,
+        690
+      ]
+    ],
+    "min_bright": 200,
+    "min_pixels": 100
+  },
+  "run_selected": {
+    "rois": [
+      [
+        1010,
+        642,
+        1032,
+        718
+      ]
+    ],
+    "min_bright": 200,
+    "min_pixels": 100
+  },
+  "text_box": {
+    "rois": [
+      [
+        60,
+        585,
+        1250,
+        700
+      ]
+    ],
+    "min_bright": 200,
+    "min_pixels": 60000,
+    "note": "white dialogue box; the Gengar HP panel (x<345) gives about 16000 px in battle frames, the dialogue box about 118000"
+  }
+}

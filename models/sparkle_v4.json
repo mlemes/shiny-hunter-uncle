@@ -1,0 +1,21 @@
+{
+  "version": "v4",
+  "commit": "ffaf3e2",
+  "k": 2,
+  "stem_maxpool": true,
+  "scale": 4,
+  "window": 64,
+  "epochs": 30,
+  "val": {
+    "loss": 0.009942368590656961,
+    "event_recall": 1.0,
+    "events": 10,
+    "false_alarm_clips": 2,
+    "normal_clips": 22,
+    "clips": 32
+  },
+  "best_epoch": 25,
+  "tau": 0.5,
+  "r": 12,
+  "note": "tau/r set by hand 2026-11-16 from the held-out test split (11 shiny, 49 normal clips): recall 9/11, 0 false alarms; eval 13 chose tau 0.97 because of the 0.94 early peak of j_9h4hLp31w_02 under v3-style scoring"
+}

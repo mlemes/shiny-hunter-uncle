@@ -2,6 +2,14 @@
 
 Everything below was measured on the real setup during Hacksgiving week (Nov 23 to 29, 2026). Tests: `uv run pytest -q` (209 passed, no hardware or network needed).
 
+## 2026-11-28: model audit and public demo
+
+The repo now contains the deployed SparkleNet v4 checkpoint (`models/sparkle_v4.pt`) and metadata. It was trained 2026-11-16, before Hacksgiving week, and replaced v3 on 2026-11-28. The comparison was unsealed and used 15 local clips plus the old test split (11 shiny, 49 normal): v3 caught 11/11 shinies and raised 49/49 false alarms; v4 caught 10/11 and raised 6/49. See `eval/compare_v3_v4.py` and `eval/results/`. The old test data is not included; scripts that use it require `SHINY_DATA_DIR`.
+
+Gastly false alarms came from the black battle-transition screen at about frames 18–57, not from Gastly. The vision confirmation (`google/gemini-3.5-flash-lite` through the Sprites OpenRouter connector) rejected those alarms. Fine-tune attempts v5 used four Gastly negatives, three epochs on the full training set, and black-screen negatives. None beat v4; see `eval/finetune*.py`, `eval/eval*.py`, and `eval/results/`. A guarded re-estimation is planned but has not been run.
+
+The public `POST /demo` endpoint replays the stored shiny Arceus clip through the deployed SparkleNet judge and vision confirmation, then posts a `DEMO ...` message to Slack. It does not touch the live hunt. It is limited to one request every 10 minutes for all callers; a limited request returns 429 with `retry_after_s`. On 2026-11-28 it scored 0.96, was confirmed, and posted in 11 seconds. See `sprite/demo.py` and `sprite/app.py`; configure `DEMO_CLIP_DIR` and optional `DEMO_WINDOW` (default `240:389`).
+
 ## Live hunt (BDSP Old Chateau, Gastly, walk method)
 
 10 encounters on 2026-11-24, all judged `continue`, controller neutral at the end, game never saved.
@@ -19,9 +27,11 @@ Everything below was measured on the real setup during Hacksgiving week (Nov 23 
 
 A recorded shiny Arceus clip from my earlier project was replayed through the real signed `/encounter` path (labelled REPLAY in the demo): SparkleNet scored 0.796, the Sprite posted the alert, the uncle's commentary and the first frame to Slack, and the edge polled `hold` for 142 s until a check-mark reaction on the alert released it as `catch`. The uncle's "N resets later" line uses the replay's counters, not a real 9-hour hunt.
 
+That first replay fed the Sprite frames with red and blue swapped (a BGR/RGB bug in my clip export, so the gold Arceus looked blue). A second replay with corrected colours also raised the alarm and posted the Slack alert; it was left on `hold` and not released. The demo video shows the corrected clip next to the first run's log.
+
 ## Vision confirm model choice
 
-10 frames (4 shiny Arceus, 6 not shiny; small sample). Prompt v2 (identify the Pokemon, recall its normal palette, ignore lighting): `google/gemini-3.5-flash-lite` 9/10, median 1.4 s, max 2.6 s (4/4 shiny found, 1 false positive); claude-sonnet-5.5 9/10 (5.3 s); claude-haiku-5.5 7/10 (4.6 s); gpt-6-luna 7/10 (17 s). Chosen: `google/gemini-3.5-flash-lite` (env `OPENROUTER_MODEL`). A false positive only costs a human glance, because the confirm fails toward alerting. The confirm sends at most 6 frames: sending all 152 made the call fail and raised one false alarm during development.
+10 frames (4 shiny Arceus, 6 not shiny; small sample), re-run after the colour fix. Prompt v2 (identify the Pokemon, recall its normal palette, ignore lighting): `google/gemini-3.5-flash-lite` 10/10, 1.1-1.8 s; claude-sonnet-5.5 8/10, 1.8-6.8 s (missed 2 shiny frames); claude-haiku-5.5 6/10, 2.4-5.2 s (missed all 4 shiny frames). Chosen: `google/gemini-3.5-flash-lite` (env `OPENROUTER_MODEL`). A false positive only costs a human glance, because the confirm fails toward alerting. The confirm sends at most 6 frames: sending all 152 made the call fail and raised one false alarm during development.
 
 ## Sprite service
 

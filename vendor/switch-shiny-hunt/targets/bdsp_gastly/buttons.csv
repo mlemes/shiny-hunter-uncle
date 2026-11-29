@@ -1,0 +1,5 @@
+action,input,x,y,hold,wait
+# Walk loop for bdsp_gastly (Old Chateau, method walk): left 1 s, right 1 s, repeated until a battle starts.
+# No button here: a stray A or B would act in the overworld or the battle menu. Measure the real distance live.
+stick,L,-1.0,0.0,1.0,0.1
+stick,L,1.0,0.0,1.0,0.1

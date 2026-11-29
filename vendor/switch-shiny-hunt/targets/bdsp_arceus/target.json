@@ -1,0 +1,14 @@
+{
+  "game": "bdsp",
+  "pokemon": "arceus",
+  "record_s": 13.0,
+  "cue_expected": 363,
+  "cue_tolerance": 15,
+  "t": 300,
+  "offset": -300,
+  "sparkle_frames": [
+    240,
+    389
+  ],
+  "sparkle_frame_basis": "recording"
+}

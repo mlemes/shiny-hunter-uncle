@@ -24,10 +24,19 @@ from pathlib import Path
 from edge.relay import HttpUploader, Relay
 from edge.walk import ClipRecorder, FrameFeed, WalkController
 
-__all__ = ["read_secret", "CvFeed", "VideoTap", "encode_jpeg", "build", "main"]
+__all__ = [
+    "read_secret",
+    "choose_video_dev",
+    "CvFeed",
+    "VideoTap",
+    "encode_jpeg",
+    "build",
+    "main",
+]
 
 SECRET_ENV = "UNCLE_HMAC_SECRET"
-DEFAULT_PRIOR = ""  # set SHINY_PRIOR to a switch-shiny-hunt checkout
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_PRIOR = str(REPO_ROOT / "vendor" / "switch-shiny-hunt")
 TARGET = "bdsp_gastly"
 RING_SIZE = 600
 DOWN_FACTOR = 4
@@ -44,6 +53,35 @@ def read_secret(env=os.environ) -> bytes:
     if isinstance(value, bytes):
         return value
     return str(value).encode("utf-8")
+
+
+def choose_video_dev(nodes, *, ask=input, out=print) -> int:
+    """Pick a frame-producing V4L2 node from ``_scan_video_nodes()`` results.
+
+    Only nodes whose sysfs index is 0 can deliver frames; index 1 is the UVC
+    metadata node.  A single candidate is used without prompting, otherwise the
+    user chooses from a numbered list.
+    """
+    candidates = [(node, name) for node, name, index in nodes if index == 0]
+    if not candidates:
+        raise RuntimeError(
+            "no video capture device found (ls /dev/video*); check the dongle and hub"
+        )
+    if len(candidates) == 1:
+        node, name = candidates[0]
+        out(f"using /dev/video{node} ({name})")
+        return node
+
+    for position, (node, name) in enumerate(candidates, start=1):
+        out(f"  {position}) /dev/video{node}  {name}")
+    while True:
+        answer = ask(f"Capture device [1-{len(candidates)}]: ")
+        try:
+            position = int(str(answer).strip())
+        except (TypeError, ValueError):
+            continue
+        if 1 <= position <= len(candidates):
+            return candidates[position - 1][0]
 
 
 RECORD_SIZE = (960, 540)
@@ -326,8 +364,6 @@ def _prior_path() -> str:
 def build(args) -> LiveEdge:
     """Wire the real pad, capture feed, walker, recorder, uploader and relay."""
     prior = _prior_path()
-    if not prior:
-        raise SystemExit("set SHINY_PRIOR to a switch-shiny-hunt checkout (hardware drivers)")
     if prior not in sys.path:
         sys.path.insert(0, prior)
 
@@ -344,12 +380,18 @@ def build(args) -> LiveEdge:
     if not url:
         raise SystemExit("--url or UNCLE_URL is required")
 
+    dev = getattr(args, "video_dev", None)
+    if dev is None:
+        from switchbot.capture.vision import _scan_video_nodes
+
+        dev = choose_video_dev(_scan_video_nodes())
+
     pad = None
     feed = None
     try:
         pad = SwitchController(source="hunt")
         record = getattr(args, "record_video", None)
-        feed = CvFeed(tap=VideoTap(record) if record else None)
+        feed = CvFeed(dev, tap=VideoTap(record) if record else None)
         feed.start()
 
         controller = WalkController(
@@ -409,6 +451,13 @@ def main(argv=None) -> int:
     parser.add_argument("--max-encounters", type=int, default=10)
     parser.add_argument("--max-hold-s", type=float, default=600.0)
     parser.add_argument("--log-dir", default="logs")
+    parser.add_argument(
+        "--video-dev",
+        type=int,
+        default=None,
+        metavar="N",
+        help="capture device number to use (default: list and ask)",
+    )
     parser.add_argument(
         "--record-video",
         default=None,

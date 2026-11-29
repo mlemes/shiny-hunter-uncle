@@ -1,0 +1,5 @@
+train clips from split: 272
+train clips total: 276 frames 91380
+epoch 1/3 train_loss 0.0034 val_loss 0.0331 recall 1.0 false_alarm_clips 11/22 (val 32 clips)
+epoch 2/3 train_loss 0.0054 val_loss 0.0048 recall 0.9 false_alarm_clips 2/22 (val 32 clips)
+epoch 3/3 train_loss 0.0026 val_loss 0.0268 recall 1.0 false_alarm_clips 14/22 (val 32 clips)

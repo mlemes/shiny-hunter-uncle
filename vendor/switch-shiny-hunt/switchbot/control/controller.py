@@ -1,3 +1,4 @@
+import os
 import time
 
 import serial
@@ -6,7 +7,10 @@ from switchbot.control import button_log, controller_lock
 
 # The CH343 USB-serial adapter wired to the Pico (docs/HARDWARE.md). Resolved by id, never by
 # /dev/ttyACMn: the number moves across replugs and ttyACM0 is the Pico's own console.
-DEFAULT_PORT = "/dev/serial/by-id/usb-1a86_USB_Single_Serial_5B90014679-if00"
+# Shiny Hunter Uncle: SWITCH_SERIAL_PORT overrides it for other adapters.
+DEFAULT_PORT = os.environ.get(
+    "SWITCH_SERIAL_PORT", "/dev/serial/by-id/usb-1a86_USB_Single_Serial_5B90014679-if00"
+)
 
 
 class SwitchController:

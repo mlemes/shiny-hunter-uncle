@@ -9,6 +9,7 @@ dependencies = [
 
 [dependency-groups]
 dev = ["pytest==8.3.4"]
+live = ["opencv-python==5.0.0.93", "pyserial==3.5"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

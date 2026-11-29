@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Run the live Gastly walk hunt (BDSP Old Chateau) against the uncle Sprite.
+#
+# Usage: scripts/shiny-hunt [N encounters, default 4] [extra edge.live flags...]
+#
+# Environment:
+#   UNCLE_URL           Sprite base URL (required)
+#   SHINY_SECRET_FILE   file holding the HMAC secret (default ~/.config/shiny-uncle/hmac.secret);
+#                       the secret is read into the environment, never printed or passed on argv
+#   SHINY_PRIOR         driver checkout (default: vendor/switch-shiny-hunt in this repo)
+set -euo pipefail
+cd "$(dirname "$(readlink -f "$0")")/.."
+: "${UNCLE_URL:?set UNCLE_URL to the Sprite URL, e.g. https://<your-sprite>.sprites.app}"
+secret_file=${SHINY_SECRET_FILE:-$HOME/.config/shiny-uncle/hmac.secret}
+[[ -r $secret_file ]] || { echo "shiny-hunt: cannot read HMAC secret file $secret_file" >&2; exit 2; }
+UNCLE_HMAC_SECRET=$(<"$secret_file"); export UNCLE_HMAC_SECRET UNCLE_URL
+n=${1:-4}; shift || true
+mkdir -p logs
+exec uv run --group live python -m edge.live --max-encounters "$n" --log-dir logs --record-video feed.mp4 "$@"

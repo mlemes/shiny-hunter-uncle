@@ -31,7 +31,7 @@ def read(path: Path | None = None) -> list[dict]:
     JSON list. `path` None reads PATH."""
     try:
         data = json.loads((path or PATH).read_text())
-    except OSError, ValueError:
+    except (OSError, ValueError):
         return []
     return data if isinstance(data, list) else []
 

@@ -1,5 +1,7 @@
 # Shiny Hunter Uncle
 
+![Shiny Hunter Uncle: Switch + PC capture each encounter, the Sprite judge runs SparkleNet and a vision check, the uncle writes the Slack alert, and you react to catch or resume.](docs/hero.png)
+
 Your Switch keeps resetting at home. A grumpy uncle on a Fly Sprite judges every encounter, posts to Slack when a shiny shows up, and waits for a human reaction before the hunt continues.
 
 Built for the Fly.io Hacksgiving 2026 Weird Uncle Award. The hardware is real: a Pico 2 W, HDMI capture, and a Switch running Pokemon Brilliant Diamond in the Old Chateau.
@@ -7,6 +9,15 @@ Built for the Fly.io Hacksgiving 2026 Weird Uncle Award. The hardware is real: a
 ![Architecture: the Switch, Pico 2 W and HDMI dongle stay at home with the edge PC; the edge sends HMAC-signed clips to the Fly.io Sprite, whose judge (SparkleNet v4 on CPU plus a vision confirm) and uncle (an LLM one-liner) call google/gemini-3.5-flash-lite through the Sprites OpenRouter connector; alerts go to Slack, and a human reaction releases the hunt.](docs/architecture.png)
 
 Models: **SparkleNet v4** (`models/sparkle_v4.pt`, CPU on the Sprite) flags possible sparkles; **google/gemini-3.5-flash-lite** (OpenRouter, via the Sprites connector) double-checks the frames and writes the uncle's line.
+
+## Documentation
+
+| Doc | Covers |
+| --- | --- |
+| [Overview](docs/overview.md) | What it does, one encounter end to end, hunt states, the human-release rule, models, repo map |
+| [Hardware](docs/hardware.md) | Parts, wiring, flashing the Pico, finding the serial and video devices, game setup, troubleshooting |
+| [Local code](docs/local.md) | The home-PC edge: `edge/live.py`, `walk.py`, `relay.py`, the `scripts/shiny-hunt` launcher, logs, tests |
+| [Sprite](docs/sprite.md) | The Fly.io Sprite service: routes, state machine, judge, vision confirm, uncle, Slack, storage, env vars, deploy |
 
 ## Replicate and audit
 
@@ -47,7 +58,7 @@ For a live edge, set `UNCLE_HMAC_SECRET` and `UNCLE_URL`. `SHINY_PRIOR` is optio
 
 ## Prior work and what was built this week
 
-This entry reuses parts of my earlier private project, `switch-shiny-hunt` (Sept to Nov 2026). The unchanged pieces needed by the edge are now vendored under `vendor/switch-shiny-hunt/`, from commit `5ac125d`: the Pico controller driver, button steps, capture lookup, BDSP menu cues, flee macro, `games/bdsp.json`, targets, Pico CircuitPython firmware (`boot.py`, `code.py`), and SparkleNet code (`sparkle_net.py`). `SHINY_PRIOR` and `SPARKLE_NET_DIR` can override the vendored defaults.
+This entry reuses parts of my earlier private project, `switch-shiny-hunt` (Sept to Nov 2026). The pieces needed by the edge are vendored under `vendor/switch-shiny-hunt/`, from commit `5ac125d`: the Pico controller driver, button steps, capture lookup and frame downsampling (`capture/recorder.py`, `core/media.py`), BDSP menu cues, flee macro, `games/bdsp.json`, targets, Pico CircuitPython firmware (`boot.py`, `code.py`), and SparkleNet code (`sparkle_net.py`). Two local changes: `control/button_log.py` parenthesizes a multi-exception `except` so it imports on Python 3.11 to 3.13, and `control/controller.py` reads the serial port from `SWITCH_SERIAL_PORT`. `SHINY_PRIOR` and `SPARKLE_NET_DIR` can override the vendored defaults.
 
 `models/sparkle_v4.pt` and its JSON metadata are included. The model was trained 2026-11-16, before Hacksgiving week. It replaced v3 on 2026-11-28. The five colour-corrected clips in `replay/clips/` are from my console: one shiny Arceus, two normal Arceus, and two normal Gastly.
 

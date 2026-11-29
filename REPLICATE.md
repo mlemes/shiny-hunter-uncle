@@ -59,12 +59,13 @@ The demo directory must contain the shiny clip's JPEG frames directly. `/healthz
 
 Use a Linux host with Python 3.11+, uv, an HDMI-to-USB capture device, and the Pico 2 W. Put the Switch in Pokemon Brilliant Diamond's Old Chateau, with the Gastly target available. Flash the Pico 2 W with `vendor/switch-shiny-hunt/pico/boot.py` and `code.py` using CircuitPython. Connect the Pico as the controller and the Switch HDMI output to the capture device.
 
-Install project dependencies and run tests first. Set the Sprite URL and the same HMAC secret used by the service. The vendored prior is the default; no `SHINY_PRIOR` is needed:
+Install project dependencies and run tests first. Put the same HMAC secret the service uses in `~/.config/shiny-uncle/hmac.secret` (chmod 600), set the Sprite URL, and if your USB-serial adapter differs from the original, its `/dev/serial/by-id/` link. The vendored driver is the default; no `SHINY_PRIOR` is needed:
 
 ```sh
-UNCLE_HMAC_SECRET="$UNCLE_HMAC_SECRET" \
-UNCLE_URL="https://<your-sprite>.sprites.app" \
-uv run python -m edge.live --max-encounters 10 --log-dir logs
+uv sync --group live
+export UNCLE_URL="https://<your-sprite>.sprites.app"
+export SWITCH_SERIAL_PORT=/dev/serial/by-id/<your-adapter>   # optional
+scripts/shiny-hunt 10
 ```
 
 Optionally add `--video-dev N` to select the capture node or `--record-video logs/hunt.mp4` to save the HDMI feed. The edge saves sample frames under `logs/clips/`. Stop the process to end the hunt; the controller is left neutral.

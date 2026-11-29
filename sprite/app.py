@@ -363,7 +363,9 @@ def main() -> None:
         threading.Thread(
             target=demo_detector.warm, name="demo-warm", daemon=True
         ).start()
-        demo = Demo(demo_detector, confirmer, uncle, slack, store, frames)
+        image_path = _env("DEMO_IMAGE", "") or ""
+        image = Path(image_path).read_bytes() if image_path else None
+        demo = Demo(demo_detector, confirmer, uncle, slack, store, frames, image=image)
 
     hunt = Hunt(store, detector, confirmer, uncle, slack)
     verifier = Verifier(secret.encode("utf-8"))

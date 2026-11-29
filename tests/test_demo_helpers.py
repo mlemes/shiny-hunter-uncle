@@ -99,7 +99,7 @@ def test_confirmed_demo_posts_line_and_uploads_first_frame():
     assert slack.posts[0].startswith("DEMO")
     assert "Demo uncle line" in slack.posts[0]
     assert len(slack.uploads) == 1
-    assert slack.uploads[0][1] == FRAME
+    assert slack.uploads[0][1] == FRAME2  # last frame, not the dark first one
 
 
 def test_no_alarm_still_posts_and_skips_confirm_and_upload():
@@ -293,3 +293,37 @@ def test_dispatch_demo_methods_and_missing_configuration():
         {"error": "demo not configured"},
     )
     assert demo.calls == 0
+
+
+def test_demo_uploads_the_chosen_image_when_given(tmp_path):
+    from sprite.demo import Demo
+    from sprite.store import HuntStore
+
+    class Det:
+        def judge(self, ev):
+            return type("V", (), {"alarm": True, "score": 0.9})()
+
+    class Conf:
+        def confirm(self, frames):
+            return type("C", (), {"shiny": True, "reason": "gold"})()
+
+    class Unc:
+        def commentary(self, stats, caught=False):
+            return "line"
+
+    class Sl:
+        def __init__(self):
+            self.uploads = []
+
+        def post(self, text):
+            return "1.0"
+
+        def upload(self, name, data, comment):
+            self.uploads.append((name, data, comment))
+
+    slack = Sl()
+    still = b"\xff\xd8\xff\xe0hi-res-still"
+    demo = Demo(Det(), Conf(), Unc(), slack, HuntStore(str(tmp_path / "h.sqlite")),
+                [FRAME, FRAME2], image=still)
+    assert demo.run()[0] == 200
+    assert slack.uploads[0][1] == still

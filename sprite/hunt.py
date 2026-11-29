@@ -180,9 +180,11 @@ class Hunt:
         line = self._alert_line(bundle)
         try:
             self.slack.upload(
-                f"encounter-{bundle.encounter_id}-frame-0.jpg",
-                bundle.frames[0],
-                f"{line} First frame from the alarm; confirm in Slack.",
+                f"encounter-{bundle.encounter_id}-last-frame.jpg",
+                # The last frame shows the Pokemon on screen; frame 0 is the
+                # dark battle transition and showed nothing useful.
+                bundle.frames[-1],
+                f"{line} Last frame of the alarm clip; confirm in Slack.",
             )
         except Exception:
             # A missing attachment must not lose the alert itself.  Leave the

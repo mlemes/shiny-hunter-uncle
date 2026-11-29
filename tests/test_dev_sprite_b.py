@@ -174,7 +174,7 @@ def test_alarm_holds_posts_alert_and_upload_without_auth_headers():
     form = urllib.parse.parse_qs(start["body"].decode())
     assert form["filename"][0].endswith(".jpg")
     raw = next(c for c in transport.calls if c["url"].endswith("/upload/v1/file"))
-    assert raw["body"] == JPEG
+    assert raw["body"] == JPEG2  # last frame of the clip (frame 0 is the dark transition)
     complete = next(
         c for c in transport.calls if "files.completeUploadExternal" in c["url"]
     )
@@ -578,7 +578,7 @@ def test_held_retry_with_other_bundle_posts_text_and_declines_its_frame():
     ]
     assert len(uploads) == 1
     raw = next(c for c in transport.calls if c["url"].endswith("/upload/v1/file"))
-    assert raw["body"] == JPEG
+    assert raw["body"] == JPEG2  # last frame of the clip (frame 0 is the dark transition)
     assert not [c for c in transport.calls if "chat.postMessage" in c["url"]][1:]
 
 

@@ -45,6 +45,7 @@ class Demo:
         *,
         min_interval_s=600,
         clock=time.time,
+        image=None,
     ):
         self.detector = detector
         self.confirmer = confirmer
@@ -52,6 +53,9 @@ class Demo:
         self.slack = slack
         self.store = store
         self.frames = list(frames)
+        # Picture for Slack: a chosen high-resolution still if given, else the
+        # last clip frame (frame 0 is the dark battle transition).
+        self.image = image if image else (self.frames[-1] if self.frames else None)
         self.min_interval_s = max(0.0, float(min_interval_s))
         self.clock = clock
         self._lock = threading.Lock()
@@ -126,12 +130,12 @@ class Demo:
         return True
 
     def _upload_first_frame(self, line: str) -> None:
-        if not self.frames:
+        if not self.image:
             return
         try:
             self.slack.upload(
-                "demo-frame-0.jpg",
-                self.frames[0],
+                "demo-shiny-arceus.jpg",
+                self.image,
                 f"{line} Replayed demo frame.",
             )
         except Exception:

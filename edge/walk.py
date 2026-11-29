@@ -129,6 +129,7 @@ class WalkController:
         self.feed = feed
         self.steps = tuple(steps)
         self.in_battle = in_battle
+        self._battle_open = False
         self.flee = flee
         self.play_step = play_step
         self.detector = detector if detector is not None else FlashDetector()
@@ -198,7 +199,13 @@ class WalkController:
         detector.reset()
         try:
             latest = self.feed.latest_full()
-            if latest is not None and self.in_battle(latest):
+            # After a recorded encounter we KNOW a battle is open, even if the
+            # intro is still animating and no menu/text cue is visible yet; the
+            # frame check alone missed those and walked inside the battle.
+            battle_open = self._battle_open or (
+                latest is not None and self.in_battle(latest)
+            )
+            if battle_open:
                 def grab():
                     return self.feed.latest_full()
 
@@ -210,6 +217,7 @@ class WalkController:
                 self._emit(
                     f"flee done in {max(0.0, self.clock() - flee_started):.1f} s"
                 )
+            self._battle_open = False
         except BaseException:
             self._neutral()
             raise
@@ -252,6 +260,7 @@ class WalkController:
                     continue
 
                 if detector.push(frame):
+                    self._battle_open = True
                     self.cue_index = current
                     self._emit(
                         f"battle detected after "

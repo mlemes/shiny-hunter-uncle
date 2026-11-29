@@ -374,3 +374,32 @@ def test_read_secret_exits_naming_the_variable_only(env):
     message = str(excinfo.value)
     assert "UNCLE_HMAC_SECRET" in message
     assert "abc123" not in message
+
+
+def test_walk_always_flees_after_a_detected_battle_even_without_a_visible_cue():
+    # Encounter 1 is detected; when the next walk starts, the intro is still
+    # animating, so in_battle() sees no menu/text. The walker must flee anyway.
+    frames = [frame(0), frame(0), frame(255), frame(0), frame(0), frame(255)]
+    feed = FakeFeed(frames, visible=1)
+    pad = FakePad()
+    flee_calls = []
+
+    def flee(grab):
+        flee_calls.append(1)
+        return True
+
+    walker = make_walker(feed, pad, flee=flee)  # in_battle always False
+
+    walker.soft_reset()  # first walk: overworld, nothing to flee
+    assert flee_calls == []
+    assert walker.cue_index == 2
+
+    feed.visible = 4  # next walk starts mid-intro
+    walker.soft_reset()
+    assert flee_calls == [1]
+    assert walker.cue_index == 5
+
+    feed.visible = 6
+    feed.frames += [frame(0), frame(0), frame(255)]
+    walker.soft_reset()
+    assert flee_calls == [1, 1]  # flees again after every detected battle

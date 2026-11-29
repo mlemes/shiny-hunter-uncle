@@ -13,6 +13,7 @@ import threading
 import time
 
 from sprite.judge import Evidence
+from sprite.hunt import SECONDS_PER_ENCOUNTER
 from sprite.uncle import Stats
 
 __all__ = ["Demo"]
@@ -90,12 +91,7 @@ class Demo:
             except Exception:
                 pass
 
-        started_at = getattr(self.store, "started_at", None)
-        if callable(started_at):
-            try:
-                elapsed = max(0.0, float(now) - float(started_at()))
-            except Exception:
-                pass
+        elapsed = resets * SECONDS_PER_ENCOUNTER
 
         alarm_count = getattr(self.store, "alarms", None)
         if callable(alarm_count):

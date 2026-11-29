@@ -34,6 +34,9 @@ _ALARM_HELD = "alarm_held"
 _CAUGHT = "caught"
 
 
+# Estimated hunting time per encounter (walk, battle, flee), used for commentary.
+SECONDS_PER_ENCOUNTER = 60
+
 class Hunt:
     """Drive one hunt from a stream of encounter bundles."""
 
@@ -88,14 +91,13 @@ class Hunt:
         self.store.set_state(_ALERT_UPLOADED_KEY, False)
 
     def _stats(self, *, caught: bool = False) -> Stats:
-        try:
-            started = float(self.store.started_at())
-        except (TypeError, ValueError):
-            started = float(self.clock())
-        elapsed = max(0.0, float(self.clock()) - started)
+        # Hunting time is estimated from the reset count (about one minute per
+        # encounter): wall-clock time since the database was created counts
+        # idle days and made the uncle claim e.g. "39 resets and 107 hours".
+        resets = int(self.store.count())
         return Stats(
-            resets=int(self.store.count()),
-            elapsed_s=elapsed,
+            resets=resets,
+            elapsed_s=resets * SECONDS_PER_ENCOUNTER,
             alarms=int(self.store.alarms()),
             odds=4096,
         )

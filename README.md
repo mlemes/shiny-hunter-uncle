@@ -4,6 +4,10 @@ Your Switch keeps resetting at home. A grumpy uncle on a Fly Sprite judges every
 
 Built for the Fly.io Hacksgiving 2026 Weird Uncle Award. The hardware is real: a Pico 2 W, HDMI capture, and a Switch running Pokemon Brilliant Diamond in the Old Chateau.
 
+![Architecture: the Switch, Pico 2 W and HDMI dongle stay at home with the edge PC; the edge sends HMAC-signed clips to the Fly.io Sprite, whose judge (SparkleNet v4 on CPU plus a vision confirm) and uncle (an LLM one-liner) call google/gemini-3.5-flash-lite through the Sprites OpenRouter connector; alerts go to Slack, and a human reaction releases the hunt.](docs/architecture.png)
+
+Models: **SparkleNet v4** (`models/sparkle_v4.pt`, CPU on the Sprite) flags possible sparkles; **google/gemini-3.5-flash-lite** (OpenRouter, via the Sprites connector) double-checks the frames and writes the uncle's line.
+
 ## Replicate and audit
 
 **This repo contains everything needed to replicate and audit the submission.** Follow [REPLICATE.md](REPLICATE.md) for commands and hardware steps.
@@ -30,13 +34,6 @@ curl -X POST https://shiny-uncle-spike-b3xej.sprites.app/demo
 The JSON response contains `demo`, `alarm`, `score`, `confirmed`, `uncle_line`, and `slack_posted`. The endpoint allows one run every 10 minutes for everyone. A limited request returns HTTP 429 with `retry_after_s`. Verified 2026-11-28: score 0.96, confirmed, and posted in 11 seconds. The code is in `sprite/demo.py`.
 
 ## How it works
-
-```
-Switch --HDMI--> capture dongle --> edge (home PC) --HMAC-signed POST /encounter--> Sprite `uncle` service
-   ^                                  |  walk / flee / record 152 frames             |  SparkleNet (CPU) -> vision confirm
-   '---- Pico 2 W <-- serial ---------'                                              |  (OpenRouter via Sprites gateway)
-                                                                                     '--> Slack (Sprites gateway) + SQLite stats
-```
 
 - **Edge** (`edge/`): `relay.py` is the safety loop. It never resets after anything but an explicit `continue`. `walk.py` walks until the battle flash and records the intro clip. `live.py` connects the serial pad and V4L2 capture ring.
 - **Sprite** (`sprite/`): `app.py` serves HTTP. `hunt.py` holds on an alarm until a Slack reaction. `sparkle*.py` detects sparkles. `confirm.py` checks six frames. `uncle.py` writes commentary. `slack.py` calls the connector client. External calls go through `shared/gateway.py`.
